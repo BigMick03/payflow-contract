@@ -43,8 +43,9 @@ pub enum DataKey {
     /// Count of simultaneously-open mandates against a plan, checked against
     /// the plan's `max_subscribers` seat cap.
     PlanSubscriberCount(u64),
-    /// Committed revenue per period for a plan (sum of active mandates' per-period amounts).
-    PlanCommittedRevenue(u64),
+    /// Committed revenue per period for a plan in one token (sum of active
+    /// mandates' per-period amounts settled in that token).
+    PlanCommittedRevenue(u64, Address),
     /// Ledger timestamp at which the mandate's current run of failed charges
     /// was first flagged by `flag_failed_charge` (#296). Cleared by the next
     /// successful `charge`, so the following failure notifies again.
@@ -77,4 +78,7 @@ pub enum DataKey {
     /// Metered usage amount reported by the merchant for the current billing
     /// period of a mandate (#35). Absent means no usage has been reported yet.
     PendingUsage(u64),
+    /// The `next_charge` timestamp a `ChargeUpcoming` notice was last
+    /// emitted for (#437), so each billing cycle is announced at most once.
+    ChargeNoticeSent(u64),
 }

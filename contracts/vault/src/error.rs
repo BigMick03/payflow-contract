@@ -76,11 +76,21 @@ pub enum Error {
     /// `balances` was given more than 20 tokens in a single call (#38).
     TooManyTokens = 3023,
     /// A bulk reserve update contains no entries.
-    EmptyReserveBatch = 3018,
+    EmptyReserveBatch = 3024,
     /// A bulk reserve update exceeds `MAX_RESERVE_UPDATES`.
-    ReserveBatchTooLarge = 3019,
+    ReserveBatchTooLarge = 3025,
     /// A bulk reserve update contains the same mandate more than once.
-    DuplicateReserve = 3020,
+    DuplicateReserve = 3026,
+    /// A `withdraw` or `withdraw_to` would leave the subscriber's balance for
+    /// the token below the admin-configured minimum (#432). `withdraw_all`,
+    /// the deliberate full exit, is not subject to the minimum.
+    BelowMinBalance = 3027,
+    /// `deposit_for` was called by an account that is not the subscriber's
+    /// designated operator (#431).
+    NotOperator = 3028,
+    /// The `admin` passed to an admin entry point is not the configured
+    /// admin (#432).
+    NotAdmin = 3029,
 }
 
 impl From<Error> for ErrorCode {

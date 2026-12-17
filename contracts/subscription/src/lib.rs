@@ -45,6 +45,8 @@
 //! | `is_due` | 0 | 0 | 1–2 (Mandate, Plan) | 0 | |
 //! | `quote_charge` | 0 | 0 | 1–3 (Mandate, Plan, retry window) | 0 | |
 //! | `is_in_grace_period` | 0 | 0 | 1–2 (Mandate, MandateGracePeriod) | 0 | |
+//! | `notify_upcoming_charge` | 1 (PlanRegistry) | 0 | 2 (Mandate, ChargeNoticeSent) + registry notice and pause reads | 1 (ChargeNoticeSent) | Permissionless (#437); emits ChargeUpcoming once per cycle |
+//! | `can_notify_upcoming_charge` | 1 (PlanRegistry) | 0 | 2 (Mandate, ChargeNoticeSent) + registry notice and pause reads | 0 | |
 //! | `mandate_grace_period` | 0 | 0 | 2 (Mandate, MandateGracePeriod) | 0 | |
 //! | `mandate_minimum_commitment` | 0 | 0 | 1 (Mandate) | 0 | |
 //! | `due_mandates` | 0 | 0 | ≤100 (index + Mandates) | 0 | Page ≤50 |
@@ -99,24 +101,17 @@ mod test_events;
 
 pub use error::Error;
 pub use events::{
-    Cancelled, ChargeFailed, Charged, CommittedRevenueChanged, ContractUpgraded, DiscountAttached,
-    FeeChanged, MandateCompleted, MandateDeleted, MandateEnded, MandateTransferred, MandateUpdated,
-    MarkedPastDue, MaxChargesChanged, PastDueExpired, PauseChanged, ProtocolPauseChanged,
-    ReferralPaid, Refunded, SeatsChanged, Subscribed, Upgraded, UsageReported,
-    Cancelled, ChargeFailed, Charged, CommittedRevenueChanged, ContractUpgraded,
-    ExtraChargeCapChanged, ExtraCharged, FeeChanged, MandateCompleted, MandateEnded,
-    MandateTransferred, MandateUpdated, MaxChargesChanged, PauseChanged, ProtocolPauseChanged,
-    Refunded, SeatsChanged, Subscribed, Upgraded,
+    Cancelled, ChargeFailed, ChargeUpcoming, Charged, CommittedRevenueChanged, ContractUpgraded,
+    DiscountAttached, ExtraChargeCapChanged, ExtraCharged, FeeChanged, MandateCompleted,
+    MandateDeleted, MandateEnded, MandateTransferred, MandateUpdated, MarkedPastDue,
+    MaxChargesChanged, PastDueExpired, PauseChanged, ProtocolPauseChanged, ReferralPaid, Refunded,
+    SeatsChanged, Subscribed, Upgraded, UsageReported,
 };
 pub use interfaces::{PlanRegistryClient, VaultClient};
 pub use types::{
-    ChargeQuote, ChargeResult, ChargeSimulation, DataKey, EstimatedEnd, Mandate, MandateStatus,
-    MandateSummary, Plan, PlanChargeTerms, UpgradeRecord,
-    MandateSummary, MandateTerms, Plan, UpgradeRecord,
-    ChargeQuote, ChargeResult, ContractHealth, DataKey, EstimatedEnd, Mandate, MandateStatus,
-    MandateSummary, Plan, UpgradeRecord,
-    ChargeQuote, ChargeResult, ChargeSimulation, DataKey, EstimatedEnd, LegacyMandate, Mandate,
-    MandateStatus, MandateSummary, Plan, PlanSnapshot, UpgradeRecord,
+    ChargeQuote, ChargeResult, ChargeSimulation, ContractHealth, DataKey, EstimatedEnd,
+    LegacyMandate, Mandate, MandateStatus, MandateSummary, MandateTerms, Plan, PlanChargeTerms,
+    PlanSnapshot, UpgradeRecord,
 };
 
 use payflow_shared::{MAX_KEEPER_BPS, MAX_REFERRAL_BPS};
@@ -187,42 +182,20 @@ pub const SECONDS_PER_LEDGER: u64 = 5;
 mod contract {
     use super::{
         contract, contractimpl, token, Address, BytesN, Cancelled, ChargeFailed, ChargeQuote,
-        ChargeResult, ChargeSimulation, Charged, CommittedRevenueChanged, ContractExecutable,
-        ContractUpgraded, DataKey, DiscountAttached, Env, Error, EstimatedEnd, FeeChanged,
+        ChargeResult, ChargeSimulation, ChargeUpcoming, Charged, CommittedRevenueChanged,
+        ContractExecutable, ContractHealth, ContractUpgraded, DataKey, DiscountAttached, Env,
+        Error, EstimatedEnd, ExtraChargeCapChanged, ExtraCharged, FeeChanged, LegacyMandate,
         Mandate, MandateCompleted, MandateDeleted, MandateEnded, MandateStatus, MandateSummary,
-        MandateTransferred, MandateUpdated, MarkedPastDue, MaxChargesChanged, PastDueExpired,
-        PauseChanged, Plan, PlanChargeTerms, PlanRegistryClient, ProtocolPauseChanged, ReferralPaid,
-        Refunded, SeatsChanged, String, Subscribed, UpgradeRecord, Upgraded, UsageReported,
-        VaultClient, Vec, BPS_DENOMINATOR, CANCEL_REASON_NONE, INSTANCE_BUMP, INSTANCE_THRESHOLD,
-        MAX_CANCEL_REASON, MAX_FEE_BPS, MAX_KEEPER_BPS, MAX_PAGE, MAX_REFERRAL_BPS,
-        MAX_START_OFFSET, PERSIST_BUMP, PERSIST_THRESHOLD, SECONDS_PER_LEDGER,
+        MandateTerms, MandateTransferred, MandateUpdated, MarkedPastDue, MaxChargesChanged,
+        PastDueExpired, PauseChanged, Plan, PlanChargeTerms, PlanRegistryClient, PlanSnapshot,
+        ProtocolPauseChanged, ReferralPaid, Refunded, SeatsChanged, String, Subscribed, TryFromVal,
+        UpgradeRecord, Upgraded, UsageReported, Val, VaultClient, Vec, BPS_DENOMINATOR,
+        CANCEL_REASON_NONE, INSTANCE_BUMP, INSTANCE_THRESHOLD, MAX_CANCEL_REASON, MAX_FEE_BPS,
+        MAX_KEEPER_BPS, MAX_PAGE, MAX_REFERRAL_BPS, MAX_START_OFFSET, PERSIST_BUMP,
+        PERSIST_THRESHOLD, SECONDS_PER_LEDGER,
     };
     use payflow_common::{
         estimated_last_due, load_instance_or_err, load_or_err, next_due_at, prorated_upgrade,
-        ContractUpgraded, DataKey, Env, Error, EstimatedEnd, ExtraChargeCapChanged, ExtraCharged,
-        FeeChanged, Mandate, MandateCompleted, MandateEnded, MandateStatus, MandateSummary,
-        MandateTerms, MandateTransferred, MandateUpdated, MaxChargesChanged, PauseChanged, Plan,
-        PlanRegistryClient, ProtocolPauseChanged, Refunded, SeatsChanged, String, Subscribed,
-        UpgradeRecord, Upgraded, VaultClient, Vec, BPS_DENOMINATOR, CANCEL_REASON_NONE,
-        INSTANCE_BUMP, INSTANCE_THRESHOLD, MAX_CANCEL_REASON, MAX_FEE_BPS, MAX_KEEPER_BPS,
-        MAX_PAGE, MAX_REFERRAL_BPS, MAX_START_OFFSET, PERSIST_BUMP, PERSIST_THRESHOLD,
-        SECONDS_PER_LEDGER,
-        ChargeResult, Charged, CommittedRevenueChanged, ContractExecutable, ContractHealth,
-        ContractUpgraded, DataKey, Env, Error, EstimatedEnd, FeeChanged, Mandate, MandateCompleted,
-        MandateEnded, MandateStatus, MandateSummary, MandateTransferred, MandateUpdated,
-        MaxChargesChanged, PauseChanged, Plan, PlanRegistryClient, ProtocolPauseChanged, Refunded,
-        SeatsChanged, String, Subscribed, UpgradeRecord, Upgraded, VaultClient, Vec,
-        BPS_DENOMINATOR, CANCEL_REASON_NONE, INSTANCE_BUMP, INSTANCE_THRESHOLD, MAX_CANCEL_REASON,
-        MAX_FEE_BPS, MAX_KEEPER_BPS, MAX_PAGE, MAX_REFERRAL_BPS, MAX_START_OFFSET, PERSIST_BUMP,
-        PERSIST_THRESHOLD, SECONDS_PER_LEDGER,
-        ContractUpgraded, DataKey, Env, Error, EstimatedEnd, FeeChanged, LegacyMandate, Mandate,
-        MandateCompleted, MandateEnded, MandateStatus, MandateSummary, MandateTransferred,
-        MandateUpdated, MaxChargesChanged, PauseChanged, Plan, PlanRegistryClient, PlanSnapshot,
-        ProtocolPauseChanged, Refunded, SeatsChanged, String, Subscribed, TryFromVal,
-        UpgradeRecord, Upgraded, Val, VaultClient, Vec, BPS_DENOMINATOR, CANCEL_REASON_NONE,
-        INSTANCE_BUMP, INSTANCE_THRESHOLD, MAX_CANCEL_REASON, MAX_FEE_BPS, MAX_KEEPER_BPS,
-        MAX_PAGE, MAX_REFERRAL_BPS, MAX_START_OFFSET, PERSIST_BUMP, PERSIST_THRESHOLD,
-        SECONDS_PER_LEDGER,
     };
 
     /// Billing engine for pull-based recurring payments.
@@ -361,13 +334,16 @@ mod contract {
         /// Returns [`Error::InvalidMandateId`] if `mandate_id == 0`,
         /// [`Error::MandateIdTombstoned`] if `mandate_id` has been tombstoned,
         /// [`Error::MandateAlreadyExists`] if `mandate_id` already exists,
+        /// [`Error::TokenNotAccepted`] if `token` is not accepted by the plan,
         /// [`Error::InvalidMaxTotal`] if `max_total < 0`,
         /// [`Error::PlanInactive`] if the target plan is inactive, or
         /// [`Error::NotInitialized`] if configuration keys are missing.
+        #[allow(clippy::too_many_arguments)]
         pub fn subscribe_with_id(
             env: Env,
             subscriber: Address,
             plan_id: u64,
+            token: Address,
             mandate_id: u64,
             max_charges: u32,
             max_total: i128,
@@ -380,6 +356,7 @@ mod contract {
                 env,
                 subscriber,
                 plan_id,
+                token,
                 max_charges,
                 max_total,
                 now,
@@ -585,25 +562,19 @@ mod contract {
             };
             let vault_addr: Address = Self::cfg_address(&env, DataKey::Vault)?;
             let vault = VaultClient::new(&env, &vault_addr);
-            let Ok(Ok(unreserved)) = vault.try_unreserved_balance(&subscriber, &plan.token) else {
+            let Ok(Ok(unreserved)) = vault.try_unreserved_balance(&subscriber, &token) else {
                 return Err(Error::VaultCallFailed);
             };
             if unreserved < plan.amount {
                 return Err(Error::InsufficientBalance);
             }
 
-            let id: u64 = env
-                .storage()
-                .instance()
-                .get(&DataKey::NextMandateId)
-                .ok_or(Error::NotInitialized)?;
-
             // Freeze the plan's current grace window into this mandate. The
             // registry is the source of truth, and existing mandates never
             // re-read it, so later plan edits cannot shorten a window an open
             // mandate was promised (#312).
             let grace_period_secs = Self::read_plan_grace_period(&env, &registry, plan_id)?;
-            let minimum_commitment = Self::read_plan_minimum_commitment(&env, &registry, plan_id)?;
+            let minimum_commitment = Self::read_plan_minimum_commitment(&env, &registry, plan_id);
             if minimum_commitment != 0 {
                 if max_charges != 0 && max_charges < minimum_commitment {
                     return Err(Error::MinimumCommitmentNotMet);
@@ -822,7 +793,8 @@ mod contract {
                 return Err(Error::PlanChargesPaused);
             }
 
-            let (fee, tip, referral, merchant_amount) = super::charge::split_amount(&mandate, charge_amount)?;
+            let (fee, tip, referral, merchant_amount) =
+                super::charge::split_amount(&mandate, charge_amount)?;
             let charges_made = mandate
                 .charges_made
                 .checked_add(1)
@@ -1185,6 +1157,66 @@ mod contract {
                 next_charge: mandate.next_charge,
                 completed,
             })
+        }
+
+        /// Announce a mandate's next charge before it falls due (#437).
+        ///
+        /// A contract cannot wake itself up, so a keeper or indexer calls this
+        /// once the plan's pre-charge notice window has opened, that is at or
+        /// after `next_charge - pre_charge_notice_ledgers * SECONDS_PER_LEDGER`
+        /// and before `next_charge`. It emits [`ChargeUpcoming`] for the
+        /// backend to notify the subscriber and returns the due timestamp.
+        /// Each billing cycle is announced once: after a notice, further calls
+        /// fail until `charge` moves `next_charge` on.
+        ///
+        /// Permissionless, like `charge`: it moves no money and only reports
+        /// what anyone can read. A mandate that would not be charged at its
+        /// due time (cancelled, completed, paused past it, at a cap, or on a
+        /// plan whose charges are paused) is not announced.
+        ///
+        /// # Auth
+        /// None.
+        ///
+        /// # Events
+        /// Emits [`ChargeUpcoming`].
+        ///
+        /// # Errors
+        /// Returns [`Error::MandateNotFound`] if the mandate does not exist,
+        /// [`Error::MandateNotActive`] if it will not be active when the
+        /// charge falls due, [`Error::MaxChargesReached`] if it reached a cap,
+        /// [`Error::ChargeAlreadyDue`] if the charge is already due,
+        /// [`Error::PlanChargesPaused`] if the merchant paused charging,
+        /// [`Error::ChargeNoticeDisabled`] if the plan has no notice window,
+        /// [`Error::ChargeNoticeTooEarly`] if the window has not opened yet,
+        /// or [`Error::ChargeNoticeAlreadySent`] if this cycle was already
+        /// announced.
+        pub fn notify_upcoming_charge(env: Env, mandate_id: u64) -> Result<u64, Error> {
+            let (mandate, notice_ledgers) = Self::upcoming_charge_notice(&env, mandate_id)?;
+
+            let key = DataKey::ChargeNoticeSent(mandate_id);
+            let p = env.storage().persistent();
+            p.set(&key, &mandate.next_charge);
+            p.extend_ttl(&key, PERSIST_THRESHOLD, PERSIST_BUMP);
+
+            ChargeUpcoming {
+                mandate_id,
+                merchant: mandate.merchant.clone(),
+                subscriber: mandate.subscriber.clone(),
+                plan_id: mandate.plan_id,
+                token: mandate.token.clone(),
+                amount: Self::effective_charge_amount(&env, &mandate),
+                due_at: mandate.next_charge,
+                notice_ledgers,
+            }
+            .publish(&env);
+            Ok(mandate.next_charge)
+        }
+
+        /// Whether [`Subscription::notify_upcoming_charge`] would emit a
+        /// notice for `mandate_id` right now (#437). Reads only, so a keeper
+        /// can scan mandates without simulating each call.
+        pub fn can_notify_upcoming_charge(env: Env, mandate_id: u64) -> bool {
+            Self::upcoming_charge_notice(&env, mandate_id).is_ok()
         }
 
         /// Record that a due charge fails, and notify the merchant the first
@@ -1843,6 +1875,7 @@ mod contract {
             p.remove(&DataKey::Mandate(mandate_id));
             p.remove(&DataKey::MandateGracePeriod(mandate_id));
             p.remove(&DataKey::FirstFailedCharge(mandate_id));
+            p.remove(&DataKey::ChargeNoticeSent(mandate_id));
             Self::remove_pending_owner(&env, mandate_id);
             Self::write_tombstone(&env, mandate_id);
 
@@ -2288,6 +2321,8 @@ mod contract {
                 extra_charge_cap: mandate.extra_charge_cap,
                 paused,
                 next_charge: mandate.next_charge,
+                minimum_commitment: mandate.minimum_commitment,
+                plan_snapshot: mandate.plan_snapshot,
             })
         }
 
@@ -2719,21 +2754,19 @@ mod contract {
             Self::plan_open_count(&env, plan_id)
         }
 
-        /// Committed revenue per period for `plan_id`. This is the sum of active
-        /// mandates' per-period amounts, normalized to the plan's billing period.
-        /// Returns 0 if the plan has no active mandates or does not exist.
-        pub fn plan_committed_revenue(env: Env, plan_id: u64) -> i128 {
-            Self::read_committed_revenue(&env, plan_id)
         /// Committed revenue per period for `plan_id` and `token`, normalized to
-        /// the plan's billing period. Returns 0 if no active mandates use the token.
+        /// the plan's billing period. This is the sum of active mandates'
+        /// per-period amounts settled in `token`. Returns 0 if no active
+        /// mandates use the token or the plan does not exist.
         pub fn plan_committed_revenue(env: Env, plan_id: u64, token: Address) -> i128 {
             Self::read_committed_revenue(&env, plan_id, &token)
         }
 
-        /// Committed amount per period for `plan_id`, normalized to that plan's
-        /// billing period. Returns 0 when there are no active mandates.
-        pub fn plan_committed_per_period(env: Env, plan_id: u64) -> i128 {
-            Self::read_committed_revenue(&env, plan_id)
+        /// Committed amount per period for `plan_id` in `token`, normalized to
+        /// that plan's billing period. Alias of `plan_committed_revenue`;
+        /// returns 0 when there are no active mandates in that token.
+        pub fn plan_committed_per_period(env: Env, plan_id: u64, token: Address) -> i128 {
+            Self::read_committed_revenue(&env, plan_id, &token)
         }
 
         /// Raise or lower a mandate's `max_charges` (0 = unlimited). Only the
@@ -2961,7 +2994,7 @@ mod contract {
         /// Attach a discount to an open mandate (#37).
         ///
         /// The discount lowers the charge amount for the next `discount_charges`
-        /// billing periods. `discount_bps` is capped at 9_999 so the subscriber
+        /// billing periods. `discount_bps` is capped at `9_999` so the subscriber
         /// always pays at least one stroop; a larger value is rejected with
         /// [`Error::InvalidDiscount`]. Discounts never increase the price: if
         /// a future `discount_bps` would exceed the mandate's current discount,
@@ -2979,7 +3012,7 @@ mod contract {
         ) -> Result<(), Error> {
             merchant.require_auth();
 
-            if discount_bps >= BPS_DENOMINATOR as u32 {
+            if i128::from(discount_bps) >= BPS_DENOMINATOR {
                 return Err(Error::InvalidDiscount);
             }
 
@@ -3027,7 +3060,10 @@ mod contract {
         pub fn mark_past_due(env: Env, mandate_id: u64) -> Result<(), Error> {
             let mut mandate = Self::read_mandate(&env, mandate_id)?;
 
-            if !matches!(mandate.status, MandateStatus::Active | MandateStatus::Paused) {
+            if !matches!(
+                mandate.status,
+                MandateStatus::Active | MandateStatus::Paused
+            ) {
                 return Err(Error::NotPastDue);
             }
 
@@ -3043,7 +3079,12 @@ mod contract {
             let vault_addr: Address = Self::cfg_address(&env, DataKey::Vault)?;
             let vault = VaultClient::new(&env, &vault_addr);
             let charge_amount = Self::effective_charge_amount(&env, &mandate);
-            if vault.can_debit(&mandate.subscriber, &mandate.token, &mandate_id, &charge_amount) {
+            if vault.can_debit(
+                &mandate.subscriber,
+                &mandate.token,
+                &mandate_id,
+                &charge_amount,
+            ) {
                 return Err(Error::NotPastDue);
             }
 
@@ -3053,9 +3094,11 @@ mod contract {
             env.storage()
                 .persistent()
                 .set(&DataKey::PastDueSince(mandate_id), &now);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::PastDueSince(mandate_id), PERSIST_THRESHOLD, PERSIST_BUMP);
+            env.storage().persistent().extend_ttl(
+                &DataKey::PastDueSince(mandate_id),
+                PERSIST_THRESHOLD,
+                PERSIST_BUMP,
+            );
 
             MandateUpdated {
                 mandate_id,
@@ -3246,30 +3289,27 @@ mod contract {
                 PlanRegistryClient::new(env, &registry).try_plan_charge_terms(&plan_id)
             {
                 return Ok(terms);
-        fn read_plan_minimum_commitment(
-            env: &Env,
-            registry: &Address,
-            plan_id: u64,
-        ) -> Result<u32, Error> {
-            match PlanRegistryClient::new(env, registry).try_plan_minimum_commitment(&plan_id) {
-                Ok(Ok(periods)) => Ok(periods),
-                _ => Err(Error::PlanNotFound),
-            }
-        }
-
-        /// Grace state at `now`, using the window frozen into the mandate.
-        fn in_grace_period_at(m: &Mandate, grace_period_secs: u64, now: u64) -> bool {
-            if grace_period_secs == 0 || !Self::active_at(m, now) || now < m.next_charge {
-                return false;
             }
             let charges_paused = Self::plan_charges_paused(env, plan_id)?;
             let plan = Self::read_plan(env, &registry, plan_id)?;
             Ok(PlanChargeTerms {
                 merchant: plan.merchant,
-                token: plan.token,
+                token: plan.accepted_tokens.get_unchecked(0),
                 period: plan.period,
                 charges_paused,
             })
+        }
+
+        /// The plan's minimum commitment in billing periods. Callers read the
+        /// plan first, so the plan is known to exist: a failure here means the
+        /// registry predates `plan_minimum_commitment` (#260), which is read
+        /// as no commitment so the two contracts can be upgraded in either
+        /// order.
+        fn read_plan_minimum_commitment(env: &Env, registry: &Address, plan_id: u64) -> u32 {
+            match PlanRegistryClient::new(env, registry).try_plan_minimum_commitment(&plan_id) {
+                Ok(Ok(periods)) => periods,
+                _ => 0,
+            }
         }
 
         /// Read a plan from the registry, turning any cross-contract failure
@@ -3358,6 +3398,13 @@ mod contract {
                 referrer: legacy.referrer,
                 referral_bps: legacy.referral_bps,
                 status: legacy.status,
+                discount_bps: 0,
+                discount_charges: 0,
+                max_amount: 0,
+                extra_charge_cap: 0,
+                extra_charge_merchant_received: 0,
+                extra_charge_used: false,
+                minimum_commitment: 0,
                 plan_snapshot: PlanSnapshot {
                     name: String::from_str(env, ""),
                     amount: legacy.amount,
@@ -3416,6 +3463,58 @@ mod contract {
 
         fn has_mandate(env: &Env, id: u64) -> bool {
             env.storage().persistent().has(&DataKey::Mandate(id))
+        }
+
+        /// Every check `notify_upcoming_charge` makes, without writing (#437).
+        /// Returns the mandate (with its plan snapshot applied, as `charge`
+        /// sees it) and the plan's notice window in ledgers.
+        fn upcoming_charge_notice(env: &Env, mandate_id: u64) -> Result<(Mandate, u32), Error> {
+            let mut mandate = Self::read_mandate(env, mandate_id)?;
+            Self::apply_plan_snapshot(&mut mandate);
+
+            // Judge the mandate as it will be when the charge falls due: a
+            // pause scheduled to lift by then does not suppress the notice.
+            if !super::lifecycle::active_at(&mandate, mandate.next_charge) {
+                return Err(Error::MandateNotActive);
+            }
+            if mandate.max_charges != 0 && mandate.charges_made >= mandate.max_charges {
+                return Err(Error::MaxChargesReached);
+            }
+            if mandate.max_total != 0
+                && mandate.total_spent.saturating_add(mandate.amount) > mandate.max_total
+            {
+                return Err(Error::MaxChargesReached);
+            }
+            let now = env.ledger().timestamp();
+            if now >= mandate.next_charge {
+                return Err(Error::ChargeAlreadyDue);
+            }
+
+            let registry: Address = Self::cfg_address(env, DataKey::PlanRegistry)?;
+            let client = PlanRegistryClient::new(env, &registry);
+            // A registry that predates notices (#437) has none to give.
+            let notice_ledgers = match client.try_pre_charge_notice_ledgers(&mandate.plan_id) {
+                Ok(Ok(ledgers)) => ledgers,
+                _ => 0,
+            };
+            if notice_ledgers == 0 {
+                return Err(Error::ChargeNoticeDisabled);
+            }
+            let window_secs = u64::from(notice_ledgers).saturating_mul(SECONDS_PER_LEDGER);
+            if now < mandate.next_charge.saturating_sub(window_secs) {
+                return Err(Error::ChargeNoticeTooEarly);
+            }
+            if Self::plan_charges_paused(env, mandate.plan_id)? {
+                return Err(Error::PlanChargesPaused);
+            }
+            let sent: Option<u64> = env
+                .storage()
+                .persistent()
+                .get(&DataKey::ChargeNoticeSent(mandate_id));
+            if sent == Some(mandate.next_charge) {
+                return Err(Error::ChargeNoticeAlreadySent);
+            }
+            Ok((mandate, notice_ledgers))
         }
 
         /// Effective charge amount for this mandate, applying metering (#35)
@@ -3616,13 +3715,15 @@ mod contract {
                 // that triggered the recomputation because a plan read failed.
                 return;
             };
-            Self::recompute_committed_revenue_with(
-                env,
-                plan_id,
-                &plan.merchant,
-                &plan.token,
-                plan.period,
-            );
+            for token in plan.accepted_tokens.iter() {
+                Self::recompute_committed_revenue_with(
+                    env,
+                    plan_id,
+                    &plan.merchant,
+                    &token,
+                    plan.period,
+                );
+            }
         }
 
         /// [`Self::recompute_committed_revenue`] for a caller that already
@@ -3637,6 +3738,7 @@ mod contract {
         ) {
             let len = Self::index_len(env, DataKey::PlanMandateCount(plan_id));
             let now = env.ledger().timestamp();
+            let mut total: i128 = 0;
             for i in 0..len.min(MAX_PAGE) {
                 let slot_key = DataKey::PlanMandate(plan_id, i);
                 let Some(mandate_id) = env.storage().persistent().get::<_, u64>(&slot_key) else {
@@ -3668,45 +3770,6 @@ mod contract {
             }
 
             Self::write_committed_revenue(env, plan_id, merchant, token, period, total);
-            for token in plan.accepted_tokens.iter() {
-                let mut total: i128 = 0;
-                for i in 0..len.min(MAX_PAGE) {
-                    let slot_key = DataKey::PlanMandate(plan_id, i);
-                    let Some(mandate_id) = env.storage().persistent().get::<_, u64>(&slot_key)
-                    else {
-                        continue;
-                    };
-                    let Some(mandate) = Self::read_mandate_opt(env, mandate_id) else {
-                        continue;
-                    };
-                    if mandate.token != token
-                        || !super::lifecycle::active_at(&mandate, now)
-                        || mandate.period == 0
-                    {
-                        continue;
-                    }
-                    let contribution = if mandate.period == plan.period {
-                        mandate.amount
-                    } else {
-                        mandate
-                            .amount
-                            .checked_mul(i128::from(plan.period))
-                            .ok_or(Error::AmountOverflow)
-                            .unwrap_or(0)
-                            / i128::from(mandate.period)
-                    };
-                    total = total.checked_add(contribution).unwrap_or(total);
-                }
-
-                Self::write_committed_revenue(
-                    env,
-                    plan_id,
-                    &plan.merchant,
-                    &token,
-                    plan.period,
-                    total,
-                );
-            }
         }
 
         fn index_len(env: &Env, count_key: DataKey) -> u32 {

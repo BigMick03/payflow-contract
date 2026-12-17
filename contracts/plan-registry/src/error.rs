@@ -70,10 +70,19 @@ pub enum Error {
     /// A configured token address is zero/burn or otherwise invalid (#235).
     InvalidAddress = 1027,
     /// The plan token address is a reserved Payflow contract address.
-    InvalidToken = 1025,
+    InvalidToken = 1028,
     /// `create_plan` was given no accepted tokens or listed a token more than
     /// once.
-    InvalidAcceptedTokens = 1025,
+    InvalidAcceptedTokens = 1029,
+    /// A plan was given more than `MAX_CATEGORIES` category tags (#434).
+    TooManyCategories = 1030,
+    /// A category tag is empty, longer than `MAX_CATEGORY_LEN` bytes,
+    /// contains a character other than an ASCII letter, digit or hyphen, or
+    /// appears twice on the same plan (#434).
+    InvalidCategory = 1031,
+    /// `set_plan_pre_charge_notice` was given more than
+    /// `MAX_PRE_CHARGE_NOTICE_LEDGERS` (#437).
+    PreChargeNoticeTooLong = 1032,
 }
 
 impl From<Error> for ErrorCode {

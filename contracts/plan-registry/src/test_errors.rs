@@ -33,8 +33,12 @@ fn every_error_code_is_in_the_plan_registry_range() {
         (Error::PlanIdOverflow, 24),
         (Error::PendingAdminNotFound, 25),
         (Error::NotPendingAdmin, 26),
-        (Error::InvalidToken, 25),
-        (Error::InvalidAcceptedTokens, 25),
+        (Error::InvalidAddress, 27),
+        (Error::InvalidToken, 28),
+        (Error::InvalidAcceptedTokens, 29),
+        (Error::TooManyCategories, 30),
+        (Error::InvalidCategory, 31),
+        (Error::PreChargeNoticeTooLong, 32),
     ];
 
     let mut seen = std::vec::Vec::new();
