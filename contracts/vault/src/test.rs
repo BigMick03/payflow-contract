@@ -4290,3 +4290,540 @@ fn legacy_vault_balance_and_subscription_pointer_remain_readable() {
     assert_eq!(h.vault.balance(&user, &h.token), 4_321);
     assert_eq!(h.vault.subscription(), h.subscription);
 }
+
+// ---------------------------------------------------------------------------
+// Co-signer for large withdrawals (#433)
+// ---------------------------------------------------------------------------
+
+const LARGE: i128 = 1_000;
+
+/// A funded subscriber with `deposit` in the vault, a designated co-signer and
+/// the large-withdrawal threshold set to `LARGE`.
+fn cosigned_user(h: &Harness, deposit: i128) -> (Address, Address) {
+    let user = funded_user(h, deposit);
+    h.vault.deposit(&user, &h.token, &deposit);
+    let cosigner = Address::generate(&h.env);
+    h.vault.set_withdrawal_cosigner(&user, &cosigner);
+    h.vault
+        .set_large_withdrawal_threshold(&h.vault.admin(), &LARGE);
+    (user, cosigner)
+}
+
+/// Mock exactly `signers` authorizing one vault call, and nothing else.
+fn authorize(
+    h: &Harness,
+    signers: &[&Address],
+    fn_name: &str,
+    args: soroban_sdk::Vec<soroban_sdk::Val>,
+) {
+    let invoke = MockAuthInvoke {
+        contract: &h.vault_id,
+        fn_name,
+        args,
+        sub_invokes: &[],
+    };
+    let auths: std::vec::Vec<MockAuth> = signers
+        .iter()
+        .map(|address| MockAuth {
+            address,
+            invoke: &invoke,
+        })
+        .collect();
+    h.env.mock_auths(&auths);
+}
+
+fn last_event_is(h: &Harness, event: &impl soroban_sdk::Event) {
+    let last = h.env.events().all().events().last().cloned().unwrap();
+    assert_eq!(last, event.to_xdr(&h.env, &h.vault_id));
+}
+
+#[test]
+fn set_withdrawal_cosigner_stores_and_reports_the_cosigner() {
+    let h = setup();
+    let user = Address::generate(&h.env);
+    let cosigner = Address::generate(&h.env);
+    assert_eq!(h.vault.withdrawal_cosigner(&user), None);
+
+    h.vault.set_withdrawal_cosigner(&user, &cosigner);
+    last_event_is(
+        &h,
+        &WithdrawalCosignerSet {
+            subscriber: user.clone(),
+            cosigner: Some(cosigner.clone()),
+        },
+    );
+    assert_eq!(h.vault.withdrawal_cosigner(&user), Some(cosigner));
+    // The setting is per subscriber.
+    assert_eq!(
+        h.vault.withdrawal_cosigner(&Address::generate(&h.env)),
+        None
+    );
+}
+
+#[test]
+fn set_withdrawal_cosigner_requires_subscriber_auth() {
+    let h = setup();
+    let user = Address::generate(&h.env);
+    let cosigner = Address::generate(&h.env);
+    let intruder = Address::generate(&h.env);
+
+    authorize(
+        &h,
+        &[&intruder],
+        "set_withdrawal_cosigner",
+        (user.clone(), cosigner.clone()).into_val(&h.env),
+    );
+    assert!(h
+        .vault
+        .try_set_withdrawal_cosigner(&user, &cosigner)
+        .is_err());
+    assert_eq!(h.vault.withdrawal_cosigner(&user), None);
+
+    // The prospective co-signer cannot attach itself either.
+    authorize(
+        &h,
+        &[&cosigner],
+        "set_withdrawal_cosigner",
+        (user.clone(), cosigner.clone()).into_val(&h.env),
+    );
+    assert!(h
+        .vault
+        .try_set_withdrawal_cosigner(&user, &cosigner)
+        .is_err());
+    assert_eq!(h.vault.withdrawal_cosigner(&user), None);
+}
+
+#[test]
+fn set_withdrawal_cosigner_rejects_addresses_that_cannot_cosign() {
+    let h = setup();
+    let user = Address::generate(&h.env);
+
+    assert_eq!(
+        h.vault.try_set_withdrawal_cosigner(&user, &user),
+        Err(Ok(Error::InvalidAddress))
+    );
+    assert_eq!(
+        h.vault.try_set_withdrawal_cosigner(&user, &h.vault_id),
+        Err(Ok(Error::InvalidAddress))
+    );
+    for zero in [ZERO_ACCOUNT, ZERO_CONTRACT] {
+        assert_eq!(
+            h.vault
+                .try_set_withdrawal_cosigner(&user, &Address::from_str(&h.env, zero)),
+            Err(Ok(Error::ZeroAddress))
+        );
+    }
+    assert_eq!(h.vault.withdrawal_cosigner(&user), None);
+}
+
+#[test]
+fn replacing_a_cosigner_needs_the_current_cosigner() {
+    let h = setup();
+    let (user, cosigner) = cosigned_user(&h, 5_000);
+    let attacker_key = Address::generate(&h.env);
+    let args: soroban_sdk::Vec<soroban_sdk::Val> =
+        (user.clone(), attacker_key.clone()).into_val(&h.env);
+
+    // A stolen subscriber key alone cannot swap the co-signer out.
+    authorize(&h, &[&user], "set_withdrawal_cosigner", args.clone());
+    assert!(h
+        .vault
+        .try_set_withdrawal_cosigner(&user, &attacker_key)
+        .is_err());
+    assert_eq!(h.vault.withdrawal_cosigner(&user), Some(cosigner.clone()));
+
+    // With both signatures the subscriber can rotate it.
+    authorize(&h, &[&user, &cosigner], "set_withdrawal_cosigner", args);
+    h.vault.set_withdrawal_cosigner(&user, &attacker_key);
+    assert_eq!(h.vault.withdrawal_cosigner(&user), Some(attacker_key));
+}
+
+#[test]
+fn remove_withdrawal_cosigner_requires_subscriber_auth() {
+    let h = setup();
+    let (user, cosigner) = cosigned_user(&h, 5_000);
+    let args: soroban_sdk::Vec<soroban_sdk::Val> = (user.clone(),).into_val(&h.env);
+
+    // Neither party can drop the protection alone.
+    authorize(&h, &[&cosigner], "remove_withdrawal_cosigner", args.clone());
+    assert!(h.vault.try_remove_withdrawal_cosigner(&user).is_err());
+    authorize(&h, &[&user], "remove_withdrawal_cosigner", args.clone());
+    assert!(h.vault.try_remove_withdrawal_cosigner(&user).is_err());
+    assert_eq!(h.vault.withdrawal_cosigner(&user), Some(cosigner.clone()));
+
+    authorize(&h, &[&user, &cosigner], "remove_withdrawal_cosigner", args);
+    h.vault.remove_withdrawal_cosigner(&user);
+    last_event_is(
+        &h,
+        &WithdrawalCosignerSet {
+            subscriber: user.clone(),
+            cosigner: None,
+        },
+    );
+    assert_eq!(h.vault.withdrawal_cosigner(&user), None);
+
+    // Once removed, a large withdrawal needs only the subscriber again.
+    authorize(
+        &h,
+        &[&user],
+        "withdraw",
+        (user.clone(), h.token.clone(), 5_000i128).into_val(&h.env),
+    );
+    h.vault.withdraw(&user, &h.token, &5_000);
+    assert_eq!(h.vault.balance(&user, &h.token), 0);
+}
+
+#[test]
+fn remove_withdrawal_cosigner_without_one_fails() {
+    let h = setup();
+    let user = Address::generate(&h.env);
+    assert_eq!(
+        h.vault.try_remove_withdrawal_cosigner(&user),
+        Err(Ok(Error::CosignerNotSet))
+    );
+}
+
+#[test]
+fn set_large_withdrawal_threshold_stores_validates_and_emits() {
+    let h = setup();
+    let admin = h.vault.admin();
+    assert_eq!(h.vault.large_withdrawal_threshold(), 0);
+
+    h.vault.set_large_withdrawal_threshold(&admin, &LARGE);
+    last_event_is(
+        &h,
+        &LargeWithdrawalThresholdSet {
+            admin: admin.clone(),
+            threshold: LARGE,
+        },
+    );
+    assert_eq!(h.vault.large_withdrawal_threshold(), LARGE);
+
+    assert_eq!(
+        h.vault.try_set_large_withdrawal_threshold(&admin, &-1),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(h.vault.large_withdrawal_threshold(), LARGE);
+
+    // 0 turns the requirement off again.
+    h.vault.set_large_withdrawal_threshold(&admin, &0);
+    assert_eq!(h.vault.large_withdrawal_threshold(), 0);
+}
+
+#[test]
+fn set_large_withdrawal_threshold_requires_admin_auth() {
+    let h = setup();
+    let admin = h.vault.admin();
+    let stranger = Address::generate(&h.env);
+
+    // A stranger naming themselves is not the admin, even with a signature.
+    assert_eq!(
+        h.vault
+            .try_set_large_withdrawal_threshold(&stranger, &LARGE),
+        Err(Ok(Error::NotAdmin))
+    );
+
+    // Naming the admin without the admin's signature is rejected by the host.
+    authorize(
+        &h,
+        &[&stranger],
+        "set_large_withdrawal_threshold",
+        (admin.clone(), LARGE).into_val(&h.env),
+    );
+    assert!(h
+        .vault
+        .try_set_large_withdrawal_threshold(&admin, &LARGE)
+        .is_err());
+    assert_eq!(h.vault.large_withdrawal_threshold(), 0);
+}
+
+#[test]
+fn a_large_withdrawal_needs_both_the_subscriber_and_the_cosigner() {
+    let h = setup();
+    let (user, cosigner) = cosigned_user(&h, 5_000);
+    let amount = LARGE + 1;
+    let args: soroban_sdk::Vec<soroban_sdk::Val> =
+        (user.clone(), h.token.clone(), amount).into_val(&h.env);
+
+    // The subscriber alone: rejected, and nothing moves.
+    authorize(&h, &[&user], "withdraw", args.clone());
+    assert!(h.vault.try_withdraw(&user, &h.token, &amount).is_err());
+    // The co-signer alone: rejected too; it is a second signer, not a key.
+    authorize(&h, &[&cosigner], "withdraw", args.clone());
+    assert!(h.vault.try_withdraw(&user, &h.token, &amount).is_err());
+    assert_eq!(h.vault.balance(&user, &h.token), 5_000);
+    assert_eq!(h.token_client.balance(&user), 0);
+
+    // Both: the withdrawal goes through, and both signed this exact call.
+    authorize(&h, &[&user, &cosigner], "withdraw", args.clone());
+    h.vault.withdraw(&user, &h.token, &amount);
+    let auths = h.env.auths();
+    assert_eq!(auths.len(), 2);
+    for (signer, (address, invocation)) in [&user, &cosigner].into_iter().zip(auths.iter()) {
+        assert_eq!(address, signer);
+        assert_eq!(
+            invocation.function,
+            AuthorizedFunction::Contract((
+                h.vault_id.clone(),
+                Symbol::new(&h.env, "withdraw"),
+                args.clone()
+            ))
+        );
+    }
+    assert_eq!(h.vault.balance(&user, &h.token), 5_000 - amount);
+    assert_eq!(h.token_client.balance(&user), amount);
+}
+
+#[test]
+fn a_withdrawal_up_to_the_threshold_needs_only_the_subscriber() {
+    let h = setup();
+    let (user, _cosigner) = cosigned_user(&h, 5_000);
+
+    for amount in [1, LARGE] {
+        authorize(
+            &h,
+            &[&user],
+            "withdraw",
+            (user.clone(), h.token.clone(), amount).into_val(&h.env),
+        );
+        h.vault.withdraw(&user, &h.token, &amount);
+        assert_eq!(h.env.auths().len(), 1);
+    }
+    assert_eq!(h.vault.balance(&user, &h.token), 5_000 - 1 - LARGE);
+}
+
+#[test]
+fn withdraw_to_above_the_threshold_needs_the_cosigner() {
+    let h = setup();
+    let (user, cosigner) = cosigned_user(&h, 5_000);
+    let to = Address::generate(&h.env);
+    let amount = 4_000;
+    let args: soroban_sdk::Vec<soroban_sdk::Val> =
+        (user.clone(), h.token.clone(), to.clone(), amount).into_val(&h.env);
+
+    authorize(&h, &[&user], "withdraw_to", args.clone());
+    assert!(h
+        .vault
+        .try_withdraw_to(&user, &h.token, &to, &amount)
+        .is_err());
+    assert_eq!(h.token_client.balance(&to), 0);
+
+    authorize(&h, &[&user, &cosigner], "withdraw_to", args);
+    h.vault.withdraw_to(&user, &h.token, &to, &amount);
+    assert_eq!(h.token_client.balance(&to), amount);
+    assert_eq!(h.vault.balance(&user, &h.token), 1_000);
+}
+
+#[test]
+fn withdraw_all_above_the_threshold_needs_the_cosigner() {
+    let h = setup();
+    let (user, cosigner) = cosigned_user(&h, 5_000);
+    let args: soroban_sdk::Vec<soroban_sdk::Val> = (user.clone(), h.token.clone()).into_val(&h.env);
+
+    // withdraw_all cannot be used to slip a large exit past the co-signer.
+    authorize(&h, &[&user], "withdraw_all", args.clone());
+    assert!(h.vault.try_withdraw_all(&user, &h.token).is_err());
+    assert_eq!(h.vault.balance(&user, &h.token), 5_000);
+
+    authorize(&h, &[&user, &cosigner], "withdraw_all", args.clone());
+    assert_eq!(h.vault.withdraw_all(&user, &h.token), 5_000);
+    assert_eq!(h.token_client.balance(&user), 5_000);
+
+    // A small remainder exits with the subscriber's signature alone.
+    h.env.mock_all_auths();
+    h.vault.deposit(&user, &h.token, &LARGE);
+    authorize(&h, &[&user], "withdraw_all", args);
+    assert_eq!(h.vault.withdraw_all(&user, &h.token), LARGE);
+}
+
+#[test]
+fn the_threshold_only_applies_to_subscribers_with_a_cosigner() {
+    let h = setup();
+    h.vault
+        .set_large_withdrawal_threshold(&h.vault.admin(), &LARGE);
+    let user = funded_user(&h, 5_000);
+    h.vault.deposit(&user, &h.token, &5_000);
+
+    // No co-signer designated: the threshold never traps the funds.
+    authorize(
+        &h,
+        &[&user],
+        "withdraw",
+        (user.clone(), h.token.clone(), 5_000i128).into_val(&h.env),
+    );
+    h.vault.withdraw(&user, &h.token, &5_000);
+    assert_eq!(h.token_client.balance(&user), 5_000);
+}
+
+#[test]
+fn a_zero_threshold_turns_the_cosigner_requirement_off() {
+    let h = setup();
+    let (user, _cosigner) = cosigned_user(&h, 5_000);
+    h.vault.set_large_withdrawal_threshold(&h.vault.admin(), &0);
+
+    authorize(
+        &h,
+        &[&user],
+        "withdraw",
+        (user.clone(), h.token.clone(), 5_000i128).into_val(&h.env),
+    );
+    h.vault.withdraw(&user, &h.token, &5_000);
+    assert_eq!(h.vault.balance(&user, &h.token), 0);
+}
+
+#[test]
+fn charges_are_not_withdrawals_and_need_no_cosigner() {
+    let h = setup();
+    let (user, _cosigner) = cosigned_user(&h, 5_000);
+    let merchant = Address::generate(&h.env);
+
+    // The subscription contract's debit is a charge the subscriber already
+    // mandated; it is not gated by the withdrawal co-signer.
+    authorize(
+        &h,
+        &[&h.subscription],
+        "debit",
+        (user.clone(), h.token.clone(), merchant.clone(), 4_000i128).into_val(&h.env),
+    );
+    h.vault.debit(&user, &h.token, &merchant, &4_000);
+    assert_eq!(h.token_client.balance(&merchant), 4_000);
+}
+
+// ---------------------------------------------------------------------------
+// Concurrent deposits from different accounts in one ledger (#451)
+// ---------------------------------------------------------------------------
+
+/// Run five accounts' deposits, all inside one ledger, in `order`, checking
+/// after every call that only the depositor's entries moved. Returns each
+/// account's final (`balance`, `reserved_total`, `unreserved_balance`).
+fn deposit_five_in_one_ledger(order: [usize; 5]) -> std::vec::Vec<(i128, i128, i128)> {
+    let h = setup();
+    h.env.ledger().set_sequence_number(4_242);
+    h.env.ledger().set_timestamp(1_700_000_000);
+
+    // Two tokens, so per-token accounting is exercised as well as per-account.
+    let second = h
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&h.env))
+        .address();
+    let second_admin = StellarAssetClient::new(&h.env, &second);
+    let second_client = TokenClient::new(&h.env, &second);
+
+    let deposits: [i128; 5] = [1_000, 2_500, 7, 40_000, 123_456];
+    let users: std::vec::Vec<Address> = deposits
+        .iter()
+        .map(|amount| {
+            let user = funded_user(&h, amount * 2);
+            second_admin.mint(&user, amount);
+            user
+        })
+        .collect();
+    let mut expected = [0i128; 5];
+    let mut expected_second = [0i128; 5];
+
+    let check = |expected: &[i128; 5], expected_second: &[i128; 5]| {
+        for (i, user) in users.iter().enumerate() {
+            assert_eq!(h.vault.balance(user, &h.token), expected[i], "account {i}");
+            assert_eq!(
+                h.vault.balance(user, &second),
+                expected_second[i],
+                "account {i}"
+            );
+        }
+        // The vault's custody always equals the sum of what it owes.
+        assert_eq!(
+            h.token_client.balance(&h.vault_id),
+            expected.iter().sum::<i128>()
+        );
+        assert_eq!(
+            second_client.balance(&h.vault_id),
+            expected_second.iter().sum::<i128>()
+        );
+    };
+
+    // Round 1: every account deposits once into the first token.
+    for &i in &order {
+        h.vault.deposit(&users[i], &h.token, &deposits[i]);
+        expected[i] += deposits[i];
+        check(&expected, &expected_second);
+    }
+    // Round 2: they all top up again and fund the second token, interleaved.
+    for &i in order.iter().rev() {
+        h.vault.deposit(&users[i], &second, &deposits[i]);
+        expected_second[i] += deposits[i];
+        check(&expected, &expected_second);
+        h.vault.deposit(&users[i], &h.token, &deposits[i]);
+        expected[i] += deposits[i];
+        check(&expected, &expected_second);
+    }
+
+    // Each account earmarks part of its balance. Reserves are per account,
+    // so one account's reserve never shows up in another's accounting.
+    for &i in &order {
+        h.vault
+            .set_reserve(&users[i], &h.token, &(i as u64 + 1), &deposits[i]);
+        for (j, user) in users.iter().enumerate() {
+            let reserved =
+                if order.iter().position(|&k| k == j) <= order.iter().position(|&k| k == i) {
+                    deposits[j]
+                } else {
+                    0
+                };
+            assert_eq!(h.vault.reserved_total(user, &h.token), reserved);
+            assert_eq!(h.vault.reserved(user, &h.token, &(j as u64 + 1)), reserved);
+            assert_eq!(h.vault.reserved_total(user, &second), 0);
+        }
+    }
+
+    // All of this happened in one ledger; nothing advanced it.
+    assert_eq!(h.env.ledger().sequence(), 4_242);
+    assert_eq!(h.env.ledger().timestamp(), 1_700_000_000);
+    check(&expected, &expected_second);
+
+    // Each account can still withdraw exactly its own unreserved funds, and
+    // not one unit more: nobody's deposit leaked into anybody else's balance.
+    for (i, user) in users.iter().enumerate() {
+        let unreserved = h.vault.unreserved_balance(user, &h.token);
+        assert_eq!(unreserved, deposits[i]);
+        assert_eq!(
+            h.vault.try_withdraw(user, &h.token, &(unreserved + 1)),
+            Err(Ok(Error::InsufficientBalance))
+        );
+    }
+
+    users
+        .iter()
+        .map(|user| {
+            (
+                h.vault.balance(user, &h.token),
+                h.vault.reserved_total(user, &h.token),
+                h.vault.unreserved_balance(user, &h.token),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn five_concurrent_deposits_in_one_ledger_keep_every_balance_exact() {
+    let finals = deposit_five_in_one_ledger([0, 1, 2, 3, 4]);
+    let deposits: [i128; 5] = [1_000, 2_500, 7, 40_000, 123_456];
+    for (i, (balance, reserved, unreserved)) in finals.into_iter().enumerate() {
+        assert_eq!(balance, 2 * deposits[i]);
+        assert_eq!(reserved, deposits[i]);
+        assert_eq!(unreserved, deposits[i]);
+    }
+}
+
+#[test]
+fn concurrent_deposit_results_do_not_depend_on_ordering_within_the_ledger() {
+    // Validators may order the same ledger's transactions differently; the
+    // end state must be identical however the five deposits are sequenced.
+    let forward = deposit_five_in_one_ledger([0, 1, 2, 3, 4]);
+    for order in [[4, 3, 2, 1, 0], [2, 0, 4, 1, 3], [1, 4, 0, 3, 2]] {
+        assert_eq!(
+            deposit_five_in_one_ledger(order),
+            forward,
+            "order {order:?}"
+        );
+    }
+}

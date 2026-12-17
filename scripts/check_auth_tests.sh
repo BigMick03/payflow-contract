@@ -46,6 +46,7 @@ declare -A allowlist_subscription=(
     [can_notify_upcoming_charge]=1  # view (#437)
     [health]=1  # view
     [version]=1
+    [health]=1  # view (#414)
     [__constructor]=1  # constructors don't require auth tests
 )
 
@@ -62,12 +63,15 @@ declare -A allowlist_vault=(
     [reserve_cap_bps]=1
     [unreserved_balance]=1
     [can_debit]=1
+    [withdrawal_cosigner]=1  # view (#433)
+    [large_withdrawal_threshold]=1  # view (#433)
     [subscription]=1
     [operator]=1  # view (#431)
     [min_balance]=1  # view (#432)
     [health]=1  # view
     [admin]=1
     [version]=1
+    [health]=1  # view (#414)
     [__constructor]=1  # constructors don't require auth tests
 )
 
@@ -86,6 +90,7 @@ declare -A allowlist_plan_registry=(
     [next_plan_id]=1
     [admin]=1
     [version]=1
+    [health]=1  # view (#414)
     [__constructor]=1  # constructors don't require auth tests
 )
 
