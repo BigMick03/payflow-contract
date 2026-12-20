@@ -97,6 +97,27 @@ pub enum Error {
     /// `__constructor` was given a cooldown above `MAX_COOLDOWN_LEDGERS`
     /// (#430).
     InvalidCooldown = 3031,
+    /// `__constructor` was given an inconsistent recovery configuration: no
+    /// addresses with a non-zero threshold or delay, a threshold outside
+    /// `1..=addresses.len()`, a zero delay, or duplicate addresses (#506).
+    InvalidRecoveryConfig = 3032,
+    /// A recovery entry point was called on a vault deployed without recovery
+    /// addresses (#506).
+    RecoveryNotConfigured = 3033,
+    /// A recovery signer is not one of the configured recovery addresses
+    /// (#506).
+    NotRecoveryAddress = 3034,
+    /// Fewer than the configured threshold of recovery addresses signed the
+    /// recovery request (#506).
+    InsufficientRecoverySignatures = 3035,
+    /// The same recovery address was supplied more than once to
+    /// `initiate_recovery` (#506).
+    DuplicateRecoverySigner = 3036,
+    /// No recovery request is pending (#506).
+    NoPendingRecovery = 3037,
+    /// `complete_recovery` was called before the configured delay elapsed
+    /// (#506).
+    RecoveryDelayNotElapsed = 3038,
 }
 
 impl From<Error> for ErrorCode {

@@ -115,7 +115,7 @@ The Rust enums remain the source of truth: [plan-registry errors](../contracts/p
 | 2070 | `NoPendingFee` | `activate_fee` was called with no fee change pending. |
 | 2071 | `FeeNotEffective` | The pending fee change has not reached its `effective_at` ledger. |
 
-## Vault (3001–3031)
+## Vault (3001–3038)
 
 | Code | Variant | Returned when |
 | --- | --- | --- |
@@ -147,5 +147,12 @@ The Rust enums remain the source of truth: [plan-registry errors](../contracts/p
 | 3026 | `DuplicateReserve` | A bulk reserve update contains a mandate more than once. |
 | 3030 | `CosignerNotSet` | `remove_withdrawal_cosigner` was called for a subscriber who has no co-signer. |
 | 3031 | `InvalidCooldown` | The constructor was given a cooldown longer than 30 days of ledgers. |
+| 3032 | `InvalidRecoveryConfig` | The constructor was given an inconsistent social-recovery configuration (empty addresses with a non-zero threshold or delay, a threshold outside 1..=addresses.len(), a zero delay, or duplicate addresses). |
+| 3033 | `RecoveryNotConfigured` | A recovery entry point was called on a vault deployed without recovery addresses. |
+| 3034 | `NotRecoveryAddress` | A recovery signer is not one of the configured recovery addresses. |
+| 3035 | `InsufficientRecoverySignatures` | Fewer than the configured threshold of recovery addresses signed the recovery request. |
+| 3036 | `DuplicateRecoverySigner` | The same recovery address was supplied more than once to `initiate_recovery`. |
+| 3037 | `NoPendingRecovery` | No recovery request is pending, or it was already completed or cancelled. |
+| 3038 | `RecoveryDelayNotElapsed` | `complete_recovery` was called before the recovery delay elapsed. |
 
 When adding a new error, append it to the relevant enum and update this catalog in the same change. Clients should match on the numeric code and handle unknown future codes gracefully.
