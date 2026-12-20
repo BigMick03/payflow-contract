@@ -2344,7 +2344,7 @@ fn zero_fee_pays_merchant_in_full() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #2008)")]
+#[should_panic(expected = "Error(Contract, #308)")]
 fn constructor_rejects_excessive_fee() {
     let env = Env::default();
     env.mock_all_auths();
@@ -2363,7 +2363,7 @@ fn constructor_rejects_excessive_fee() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #2047)")]
+#[should_panic(expected = "Error(Contract, #347)")]
 fn constructor_rejects_same_vault_and_plan_registry() {
     let env = Env::default();
     env.mock_all_auths();
@@ -2377,7 +2377,7 @@ fn constructor_rejects_same_vault_and_plan_registry() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #2047)")]
+#[should_panic(expected = "Error(Contract, #347)")]
 fn constructor_rejects_self_plan_registry() {
     let env = Env::default();
     env.mock_all_auths();
@@ -2400,7 +2400,7 @@ fn constructor_rejects_self_plan_registry() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #2047)")]
+#[should_panic(expected = "Error(Contract, #347)")]
 fn constructor_rejects_self_vault() {
     let env = Env::default();
     env.mock_all_auths();
