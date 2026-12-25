@@ -100,6 +100,17 @@ change the contract interface.
 
 ### Added
 
+- **#457: WASM size budgets in CI.** `ci/wasm_budgets.json` sets a byte budget
+  per deployable contract, and the `wasm-size-budget` job fails when a build
+  exceeds it. Raising a budget is an explicit, reviewed edit with a reason.
+- **#458: nightly TypeScript bindings.** Every merge to `main` publishes
+  `@mmm-pay/payflow-contracts@0.0.0-nightly.<sha>` under the `nightly`
+  dist-tag, generated from that commit's contracts. Tagged releases are
+  published as before.
+- **#453: `docs/ARCHITECTURE.md`.** Contract overview and one sequence diagram
+  of the full subscribe, charge and settle flow.
+- **#454: `docs/INTEGRATION_FEE_COLLECTOR.md`.** How an external protocol
+  receives a share of fees, with Rust and TypeScript examples.
 - **subscription: `upgrade_mandate(subscriber, mandate_id, new_plan_id)`**
   returns the prorated credit and emits `MandateUpgraded` with `credit` and
   `credit_amount`. Adds the pure view `calculate_proration(old_amount,
