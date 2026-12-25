@@ -88,7 +88,8 @@ pub use events::{
     PlanChargesPausedChanged, PlanCreated, PlanDeleted, PlanExpired, PlanExpirySet,
     PlanGracePeriodSet, PlanMetadataUpdated, PlanMinimumCommitmentSet, PlanOwnershipProposed,
     PlanPartialChargeSet, PlanPreChargeNoticeSet, PlanRenamed, PlanSetupFeeSet, PlanStatusChanged,
-    PlanSuccessorSet, PlanTransferred, PlanTrialPeriodSet, PlansCreated, ProfileUpdated,
+    PlanSuccessorSet, PlanTagsSet, PlanTransferred, PlanTrialPeriodSet, PlansCreated,
+    ProfileUpdated,
 };
 pub use interfaces::SubscriptionContractClient;
 pub use payflow_shared::ContractHealth;
@@ -163,12 +164,12 @@ mod contract {
         PlanDeleted, PlanExpired, PlanExpirySet, PlanGracePeriodSet, PlanListing, PlanMeta,
         PlanMetadata, PlanMetadataUpdated, PlanMinimumCommitmentSet, PlanOwnershipProposed,
         PlanParams, PlanPartialChargeSet, PlanPreChargeNoticeSet, PlanRenamed, PlanSetupFeeSet,
-        PlanStatusChanged, PlanSuccessorSet, PlanTransferred, PlanTrialPeriodSet, PlansCreated,
-        Profile, ProfileUpdated, String, SubscriptionContractClient, Symbol, UpgradeRecord, Vec,
-        INSTANCE_BUMP, INSTANCE_THRESHOLD, MAX_BATCH_PLANS, MAX_CATEGORIES, MAX_CATEGORY_LEN,
-        MAX_DESCRIPTION_LEN, MAX_KEEPER_BPS, MAX_NAME_LEN, MAX_PAGE, MAX_PRE_CHARGE_NOTICE_LEDGERS,
-        MAX_REFERRAL_BPS, MAX_TERMS_LEN, MAX_URL_LEN, MIN_CHARGE_AMOUNT, MIN_PERIOD, PERSIST_BUMP,
-        PERSIST_THRESHOLD,
+        PlanStatusChanged, PlanSuccessorSet, PlanTagsSet, PlanTransferred, PlanTrialPeriodSet,
+        PlansCreated, Profile, ProfileUpdated, String, SubscriptionContractClient, Symbol,
+        UpgradeRecord, Vec, INSTANCE_BUMP, INSTANCE_THRESHOLD, MAX_BATCH_PLANS, MAX_CATEGORIES,
+        MAX_CATEGORY_LEN, MAX_DESCRIPTION_LEN, MAX_KEEPER_BPS, MAX_NAME_LEN, MAX_PAGE,
+        MAX_PRE_CHARGE_NOTICE_LEDGERS, MAX_REFERRAL_BPS, MAX_TERMS_LEN, MAX_URL_LEN,
+        MIN_CHARGE_AMOUNT, MIN_PERIOD, PERSIST_BUMP, PERSIST_THRESHOLD,
     };
     use payflow_common::{load_instance_or_err, load_or_err};
 
@@ -508,6 +509,83 @@ mod contract {
             }
             .publish(&env);
             Ok(())
+        }
+
+        /// Replace a plan's discovery tags, for example `saas`, `media` or
+        /// `services`. Tags are the same merchant-defined list as
+        /// [`set_plan_categories`](Self::set_plan_categories); this alias makes
+        /// the tag wording explicit and emits [`PlanTagsSet`].
+        ///
+        /// Each tag is 1 to [`MAX_CATEGORY_LEN`] bytes of ASCII letters,
+        /// digits and hyphens, and a plan carries at most [`MAX_CATEGORIES`]
+        /// distinct tags. Matching is exact and case-sensitive.
+        ///
+        /// # Auth
+        /// Requires authorization from `merchant`.
+        ///
+        /// # Events
+        /// Emits [`PlanTagsSet`].
+        ///
+        /// # Errors
+        /// Returns the same errors as
+        /// [`set_plan_categories`](Self::set_plan_categories).
+        pub fn set_plan_tags(
+            env: Env,
+            merchant: Address,
+            plan_id: u64,
+            tags: Vec<String>,
+        ) -> Result<(), Error> {
+            payflow_common::validate_address(&env, &merchant, Error::InvalidAddress)?;
+            merchant.require_auth();
+            Self::validate_categories(&tags)?;
+
+            let mut plan = Self::read_plan(&env, plan_id).ok_or(Error::PlanNotFound)?;
+            if plan.merchant != merchant {
+                return Err(Error::NotPlanOwner);
+            }
+
+            plan.categories = tags.clone();
+            Self::write_plan(&env, &plan);
+
+            PlanTagsSet {
+                merchant,
+                plan_id,
+                tags,
+            }
+            .publish(&env);
+            Ok(())
+        }
+
+        /// The discovery tags a merchant attached to a plan. Reads the same
+        /// list as `get_plan(plan_id).categories`.
+        ///
+        /// # Auth
+        /// None.
+        ///
+        /// # Errors
+        /// Returns [`Error::PlanNotFound`] if the plan does not exist.
+        pub fn plan_tags(env: Env, plan_id: u64) -> Result<Vec<String>, Error> {
+            let plan = Self::read_plan(&env, plan_id).ok_or(Error::PlanNotFound)?;
+            Ok(plan.categories)
+        }
+
+        /// Listing rows for plans that carry `tag`, in the same order and
+        /// paging as [`list_plans`](Self::list_plans).
+        ///
+        /// Matching is exact and case-sensitive. `start_id` is the first plan
+        /// ID in the window (0 is read as 1) and `limit` is capped at
+        /// [`MAX_PAGE`]. A page can hold fewer rows than `limit` when some
+        /// plans in the window do not carry the tag.
+        ///
+        /// # Auth
+        /// None.
+        pub fn list_plans_by_tag(
+            env: Env,
+            tag: String,
+            start_id: u64,
+            limit: u32,
+        ) -> Vec<PlanListing> {
+            Self::list_plans(env, start_id, limit, Some(tag))
         }
 
         /// Allow or forbid partial charges on a plan (#429).

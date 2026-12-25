@@ -93,6 +93,16 @@ change the contract interface.
 
 ### Added
 
+- **subscription: `upgrade_mandate(subscriber, mandate_id, new_plan_id)`**
+  returns the prorated credit and emits `MandateUpgraded` with `credit` and
+  `credit_amount`. Adds the pure view `calculate_proration(old_amount,
+  new_amount, old_period, next_charge, now)`. Regenerate bindings.
+- **plan-registry: explicit plan tag aliases.** `set_plan_tags` emits
+  `PlanTagsSet`, `plan_tags` reads a plan's tags, and `list_plans_by_tag`
+  filters the catalogue. They use the same stored `categories` list as
+  `set_plan_categories` and `list_plans`. Regenerate bindings.
+- **subscription: full lifecycle integration test** covering plan creation,
+  deposit-and-subscribe, charge after the due date, cancel, and withdrawal.
 - **#481: vault balance snapshots.** The vault records a (user, token)
   balance snapshot when a balance is written and at least
   `snapshot_interval()` ledgers (default 17,280, about a day) have passed
