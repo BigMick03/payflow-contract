@@ -86,4 +86,7 @@ pub enum DataKey {
     /// are blocked but subscriber withdrawals stay allowed. Absent means
     /// false (not paused). Instance storage.
     Paused,
+    /// (user, token) balance below which a charge emits `LowBalance` (#472).
+    /// Absent means 0: no alert.
+    LowBalanceThreshold(Address, Address),
 }

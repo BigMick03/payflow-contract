@@ -33,4 +33,10 @@ pub enum DataKey {
     PlanLatestVersion(u64),
     PlanVersionCore(u64, u32),
     PlanVersionMeta(u64, u32),
+    /// Counter storing the next plan template ID to be allocated (#470).
+    /// Missing means 1: a registry upgraded in place has no templates yet.
+    NextPlanTemplateId,
+    /// A plan template stored by its unique ID (#470). Written once, never
+    /// updated or removed.
+    PlanTemplate(u64),
 }

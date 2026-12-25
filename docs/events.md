@@ -24,6 +24,25 @@ Emitted when the admin replaces this contract's wasm. Persistent state is untouc
 | `admin` | `Address` | yes |  |
 | `new_wasm_hash` | `BytesN<32>` |  |  |
 
+### `MerchantOwnershipProposed` (`merchant_ownership_proposed`)
+
+Emitted when a merchant proposes transferring their entire catalogue to a new owner (#219). The transfer takes effect only once the new owner accepts with `accept_merchant_owner`.
+
+| Field | Type | Topic | Description |
+| --- | --- | --- | --- |
+| `merchant` | `Address` | yes | Merchant proposing the transfer. |
+| `new_owner` | `Address` | yes | Proposed new owner of all of `merchant`'s plans. |
+
+### `MerchantPlanTransferred` (`merchant_plan_transferred`)
+
+Emitted when a plan is transferred as part of a catalogue ownership handover (#219).
+
+| Field | Type | Topic | Description |
+| --- | --- | --- | --- |
+| `merchant` | `Address` | yes | Merchant whose plan is being transferred. |
+| `plan_id` | `u64` | yes | Plan being transferred. |
+| `new_owner` | `Address` |  | New owner of the plan. |
+
 ### `PlanCategoriesSet` (`plan_categories_set`)
 
 Emitted when a merchant sets or replaces a plan's category tags (#434), including when a batch-created plan is published with tags. An empty `categories` means the tags were cleared.
@@ -220,6 +239,19 @@ Emitted when a merchant sets or replaces a plan's discovery tags through `set_pl
 | `plan_id` | `u64` | yes | Plan whose tags changed. |
 | `tags` | `Vec<String>` |  | The plan's complete new tag list. |
 
+### `PlanTemplateCreated` (`plan_template_created`)
+
+Emitted when a plan template is created (#470), including the monthly, quarterly and annual templates every new deployment starts with. Templates are immutable, so this is the only event a template ever has.
+
+| Field | Type | Topic | Description |
+| --- | --- | --- | --- |
+| `admin` | `Address` | yes | Admin that created the template. |
+| `template_id` | `u64` | yes | ID assigned to the template. |
+| `name` | `String` |  | Display name given to plans created from the template. |
+| `description` | `String` |  | Short summary given to plans created from the template. |
+| `period` | `u64` |  | Billing period in seconds. |
+| `keeper_bps` | `u32` |  | Keeper tip in basis points of the merchant share. |
+
 ### `PlanTransferred` (`plan_transferred`)
 
 Emitted when the proposed owner accepts and the plan becomes theirs. The plan moves between the two merchants' plan indexes.
@@ -239,6 +271,19 @@ Emitted when a merchant changes a plan's free trial length (#217). Only mandates
 | `merchant` | `Address` | yes | Merchant that owns the plan. |
 | `plan_id` | `u64` | yes | Plan whose trial length changed. |
 | `trial_period_secs` | `u64` |  | New free trial length in seconds. `0` disables the trial. |
+
+### `PlanVersionCreated` (`plan_version_created`)
+
+Emitted when a new version of an existing plan is created.
+
+| Field | Type | Topic | Description |
+| --- | --- | --- | --- |
+| `merchant` | `Address` | yes |  |
+| `plan_id` | `u64` | yes |  |
+| `version` | `u32` | yes |  |
+| `amount` | `i128` |  |  |
+| `period` | `u64` |  |  |
+| `name` | `String` |  |  |
 
 ### `PlansCreated` (`plans_created`)
 
@@ -485,7 +530,7 @@ Emitted when the merchant ends a mandate, for example because it stopped offerin
 
 ### `MandateTransferred` (`mandate_transferred`)
 
-Emitted when a mandate's ownership moves from one subscriber to another via `propose_mandate_owner` / `accept_mandate_owner`. Future charges are debited from the new subscriber's vault; all frozen mandate terms and the merchant index are unchanged.
+Emitted when a mandate's ownership moves from one subscriber to another via `propose_mandate_owner` / `accept_mandate_owner`, or in one call via `transfer_mandate` (#471). Future charges are debited from the new subscriber's vault; the mandate's history, its frozen terms and the merchant index are unchanged. An unused one-off charge authorization does not carry over. Preceded by a `MandateUpdated` with the full mandate.
 
 | Field | Type | Topic | Description |
 | --- | --- | --- | --- |
@@ -802,6 +847,26 @@ Emitted when the admin changes the amount above which a withdrawal needs the sub
 | `admin` | `Address` | yes | Admin that changed the threshold. |
 | `threshold` | `i128` |  | The new threshold in each token's smallest unit; 0 disables it. |
 
+### `LowBalance` (`low_balance`)
+
+Emitted after a charge that leaves a subscriber's balance below the threshold they set (#472), so a keeper or frontend can prompt a deposit. Emitted once per charge, after its `Debit` events, and again on every later charge that still leaves the balance below the threshold. Withdrawals never emit it. Carries only the deficit, to leave room for a full `charge_batch` under the network's per-transaction event limit. The balance is in the `Debit` just before it, and the threshold is that balance plus `deficit`.
+
+| Field | Type | Topic | Description |
+| --- | --- | --- | --- |
+| `user` | `Address` | yes | Subscriber whose balance is low. |
+| `token` | `Address` | yes | Token the balance is held in. |
+| `deficit` | `i128` |  | Deposit needed to reach the threshold again: `threshold - balance`. |
+
+### `LowBalanceThresholdSet` (`low_balance_threshold_set`)
+
+Emitted when a subscriber sets, changes or removes the balance below which their charges raise a `LowBalance` alert (#472).
+
+| Field | Type | Topic | Description |
+| --- | --- | --- | --- |
+| `user` | `Address` | yes | Subscriber whose threshold changed. |
+| `token` | `Address` | yes | Token the threshold applies to. |
+| `threshold` | `i128` |  | New threshold, in the token's smallest unit. 0 disables the alert. |
+
 ### `MinBalanceSet` (`min_balance_set`)
 
 Emitted when the admin changes the minimum balance a `withdraw` or `withdraw_to` must leave behind (#432).
@@ -819,6 +884,14 @@ Emitted when a subscriber designates, replaces or removes the operator allowed t
 | --- | --- | --- | --- |
 | `subscriber` | `Address` | yes | Subscriber whose operator changed. |
 | `operator` | `Option<Address>` |  | New operator, or `None` when the subscriber removed it. |
+
+### `PausedEvent` (`paused_event`)
+
+Emitted when the admin activates the emergency pause (#204). While paused, debits are blocked but subscriber withdrawals stay allowed.
+
+| Field | Type | Topic | Description |
+| --- | --- | --- | --- |
+| `admin` | `Address` | yes | Admin that activated the pause. |
 
 ### `ReserveSet` (`reserve_set`)
 
@@ -849,6 +922,14 @@ Emitted when the admin replaces the vault's token allowlist (#421). An empty `to
 | --- | --- | --- | --- |
 | `admin` | `Address` | yes | Admin that updated the allowlist. |
 | `tokens` | `Vec<Address>` |  | Complete list of approved token addresses. Empty allows every token. |
+
+### `UnpausedEvent` (`unpaused_event`)
+
+Emitted when the admin deactivates the emergency pause (#204), re-enabling debits.
+
+| Field | Type | Topic | Description |
+| --- | --- | --- | --- |
+| `admin` | `Address` | yes | Admin that deactivated the pause. |
 
 ### `VaultTransfer` (`vault_transfer`)
 

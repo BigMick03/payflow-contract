@@ -110,9 +110,10 @@ mod test_zero_address;
 pub use error::Error;
 pub use events::{
     ContractUpgraded, CooldownWithdrawal, Debit, DelegatedDeposit, Deposit, DepositCapSet,
-    EmergencyWithdraw, LargeWithdrawalThresholdSet, MinBalanceSet, OperatorSet, PausedEvent,
-    ReserveSet, SnapshotIntervalSet, TokenAllowlistUpdated, UnpausedEvent, VaultTransfer, Withdraw,
-    WithdrawTo, WithdrawalCosignerSet,
+    EmergencyWithdraw, LargeWithdrawalThresholdSet, LowBalance, LowBalanceThresholdSet,
+    MinBalanceSet, OperatorSet, PausedEvent, ReserveSet, SnapshotIntervalSet,
+    TokenAllowlistUpdated, UnpausedEvent, VaultTransfer, Withdraw, WithdrawTo,
+    WithdrawalCosignerSet,
 };
 pub use payflow_shared::ContractHealth;
 pub use types::{
@@ -195,14 +196,15 @@ mod contract {
         contract, contractimpl, token, Address, BalanceSnapshot, BytesN, CommittedVsFreeBalance,
         ContractExecutable, ContractHealth, ContractUpgraded, CooldownWithdrawal, DataKey, Debit,
         DelegatedDeposit, Deposit, DepositCapSet, EmergencyWithdraw, Env, Error,
-        LargeWithdrawalThresholdSet, MinBalanceSet, OperationWindow, OperatorSet, PausedEvent,
-        ReserveSet, ReserveUpdate, SnapshotIntervalSet, SpendLimit, SpendWindow, String,
-        TokenAllowlistUpdated, UnpausedEvent, UpgradeRecord, VaultTransfer, Vec, Withdraw,
-        WithdrawTo, WithdrawalCosignerSet, BPS_DENOMINATOR, DEFAULT_COOLDOWN_LEDGERS,
-        DEFAULT_RESERVE_CAP_BPS, DEFAULT_SNAPSHOT_INTERVAL_LEDGERS, INSTANCE_BUMP,
-        INSTANCE_THRESHOLD, MAX_BALANCES_PER_CALL, MAX_BALANCE_SNAPSHOTS, MAX_COOLDOWN_LEDGERS,
-        MAX_RESERVE_UPDATES, MAX_SNAPSHOT_INTERVAL_LEDGERS, MAX_VAULT_OPERATIONS_PER_WINDOW,
-        PERSIST_BUMP, PERSIST_THRESHOLD, SNAPSHOT_RETENTION_LEDGERS, VAULT_OPERATION_WINDOW_SECS,
+        LargeWithdrawalThresholdSet, LowBalance, LowBalanceThresholdSet, MinBalanceSet,
+        OperationWindow, OperatorSet, PausedEvent, ReserveSet, ReserveUpdate, SnapshotIntervalSet,
+        SpendLimit, SpendWindow, String, TokenAllowlistUpdated, UnpausedEvent, UpgradeRecord,
+        VaultTransfer, Vec, Withdraw, WithdrawTo, WithdrawalCosignerSet, BPS_DENOMINATOR,
+        DEFAULT_COOLDOWN_LEDGERS, DEFAULT_RESERVE_CAP_BPS, DEFAULT_SNAPSHOT_INTERVAL_LEDGERS,
+        INSTANCE_BUMP, INSTANCE_THRESHOLD, MAX_BALANCES_PER_CALL, MAX_BALANCE_SNAPSHOTS,
+        MAX_COOLDOWN_LEDGERS, MAX_RESERVE_UPDATES, MAX_SNAPSHOT_INTERVAL_LEDGERS,
+        MAX_VAULT_OPERATIONS_PER_WINDOW, PERSIST_BUMP, PERSIST_THRESHOLD,
+        SNAPSHOT_RETENTION_LEDGERS, VAULT_OPERATION_WINDOW_SECS,
     };
     use payflow_common::load_instance_or_err;
 
@@ -2100,6 +2102,65 @@ mod contract {
                 })
         }
 
+        /// Set the balance of `token` below which a charge raises a
+        /// [`LowBalance`] alert for `user` (#472).
+        ///
+        /// The alert is informational: it never blocks a charge or a
+        /// withdrawal and moves no funds. The vault cannot pull a top-up
+        /// itself, so a keeper or frontend watching for the event prompts the
+        /// subscriber to deposit. The balance compared is the full balance,
+        /// reserves included, as reported by `balance`.
+        ///
+        /// Calling it again replaces the threshold; 0 disables the alert.
+        ///
+        /// # Auth
+        /// Requires authorization from `user`.
+        ///
+        /// # Events
+        /// Emits [`LowBalanceThresholdSet`]. Setting a threshold above the
+        /// current balance raises no alert until the next charge.
+        ///
+        /// # Errors
+        /// Returns [`Error::InvalidAmount`] if `threshold < 0`.
+        pub fn set_low_balance_threshold(
+            env: Env,
+            user: Address,
+            token: Address,
+            threshold: i128,
+        ) -> Result<(), Error> {
+            payflow_common::validate_addresses(&env, &[&user, &token], Error::ZeroAddress)?;
+            user.require_auth();
+            if threshold < 0 {
+                return Err(Error::InvalidAmount);
+            }
+
+            let key = DataKey::LowBalanceThreshold(user.clone(), token.clone());
+            let p = env.storage().persistent();
+            if threshold == 0 {
+                p.remove(&key);
+            } else {
+                p.set(&key, &threshold);
+                p.extend_ttl(&key, PERSIST_THRESHOLD, PERSIST_BUMP);
+            }
+
+            LowBalanceThresholdSet {
+                user,
+                token,
+                threshold,
+            }
+            .publish(&env);
+            Ok(())
+        }
+
+        /// The balance below which a charge raises a [`LowBalance`] alert for
+        /// `(user, token)` (#472). 0 means no alert is set.
+        pub fn low_balance_threshold(env: Env, user: Address, token: Address) -> i128 {
+            env.storage()
+                .persistent()
+                .get(&DataKey::LowBalanceThreshold(user, token))
+                .unwrap_or(0)
+        }
+
         /// Release all per-mandate reserves held for `subscriber` in `token`
         /// (#341), making their full vault balance withdrawable when a merchant
         /// becomes unresponsive.
@@ -2390,7 +2451,29 @@ mod contract {
                 balance: new_balance,
             }
             .publish(env);
+            Self::alert_low_balance(env, user, token, new_balance);
             Ok(())
+        }
+
+        /// Emit [`LowBalance`] if a charge left `balance` below the threshold
+        /// the subscriber set (#472). Every debit path calls this once, after
+        /// its last leg. Without a threshold it costs one absent-key read.
+        fn alert_low_balance(env: &Env, user: &Address, token: &Address, balance: i128) {
+            let key = DataKey::LowBalanceThreshold(user.clone(), token.clone());
+            let p = env.storage().persistent();
+            let Some(threshold) = p.get::<_, i128>(&key) else {
+                return;
+            };
+            // Keep it alive for as long as the subscriber is being charged.
+            p.extend_ttl(&key, PERSIST_THRESHOLD, PERSIST_BUMP);
+            if balance < threshold {
+                LowBalance {
+                    user: user.clone(),
+                    token: token.clone(),
+                    deficit: threshold - balance,
+                }
+                .publish(env);
+            }
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -2448,6 +2531,7 @@ mod contract {
                 .publish(env);
             }
 
+            Self::alert_low_balance(env, user, token, after_both);
             Ok(())
         }
 
@@ -2520,6 +2604,7 @@ mod contract {
                 }
             }
 
+            Self::alert_low_balance(env, user, token, after_all);
             Ok(())
         }
 

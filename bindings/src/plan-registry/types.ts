@@ -153,23 +153,43 @@ export const Error = {
    */
   133 : { message: "SubscriptionCallFailed" },
   /**
-   * `set_plan_expiry` was given an expiry ledger that is not in the future
-   * (#479).
+   * `set_plan_expiry` was given an expiry ledger that is not in the
+   * future: the plan would already be expired (#479).
    */
   134 : { message: "InvalidExpiryLedger" },
   /**
-   * A plan setup fee is negative or overflows when added to its charge (#217).
+   * A plan setup fee is negative or overflows when added to its charge.
    */
   135 : { message: "InvalidSetupFee" },
   /**
-   * `accept_merchant_owner` was called without a pending catalogue-ownership
-   * proposal (#219).
+   * `accept_merchant_owner` was called for a merchant with no pending
+   * catalogue-ownership proposal, or after the proposal was already
+   * consumed (#219).
    */
   136 : { message: "MerchantOwnerProposalNotFound" },
   /**
-   * The accepting address is not the proposed merchant owner (#219).
+   * The address accepting ownership is not the one the merchant proposed
+   * in `propose_merchant_owner` (#219).
    */
-  137 : { message: "NotPendingMerchantOwner" }
+  137 : { message: "NotPendingMerchantOwner" },
+  /**
+   * The requested plan version does not exist.
+   */
+  138 : { message: "PlanVersionNotFound" },
+  /**
+   * `create_plan` or `create_plans` was given more than
+   * `MAX_ACCEPTED_TOKENS` accepted tokens (#234). Nothing is written.
+   */
+  139 : { message: "TooManyAcceptedTokens" },
+  /**
+   * The requested plan template does not exist (#470).
+   */
+  140 : { message: "TemplateNotFound" },
+  /**
+   * The next template ID cannot be represented: the counter is at
+   * `u64::MAX` (#470). No template is written.
+   */
+  141 : { message: "TemplateIdOverflow" }
 }
 
 /**
@@ -342,6 +362,37 @@ export interface PlanMetadata {
 }
 
 /**
+ * Billing pattern a merchant can publish a plan from by supplying only a
+ * token and a price (#470).
+ *
+ * Immutable: no entry point changes or removes a stored template, so an ID a
+ * client has reviewed always means the same terms.
+ */
+export interface PlanTemplate {
+  /**
+   * Short summary given to plans created from this template.
+   */
+  description: string;
+  /**
+   * Template id. Templates are numbered from 1.
+   */
+  id: bigint;
+  /**
+   * Keeper tip in basis points of the merchant share. At most
+   * `MAX_KEEPER_BPS`.
+   */
+  keeper_bps: number;
+  /**
+   * Display name given to plans created from this template.
+   */
+  name: string;
+  /**
+   * Billing period in seconds. At least `MIN_PERIOD`.
+   */
+  period: bigint;
+}
+
+/**
  * A single contract upgrade record.
  */
 export interface UpgradeRecord {
@@ -500,6 +551,29 @@ export interface PlanRenamedEvent {
     merchant: string;
     plan_id: bigint;
     name?: string;
+  };
+}
+
+/**
+ * Emitted when a merchant sets or replaces a plan's discovery tags through
+ * `set_plan_tags`. The tags are the same list stored as `categories`, so
+ * `list_plans` can filter on them.
+ */
+export interface PlanTagsSetEvent {
+  name: "PlanTagsSet";
+  data: {
+    /**
+     * Merchant that owns the plan.
+     */
+    merchant: string;
+    /**
+     * Plan whose tags changed.
+     */
+    plan_id: bigint;
+    /**
+     * The plan's complete new tag list.
+     */
+    tags?: Array<string>;
   };
 }
 
@@ -755,6 +829,41 @@ export interface PlanMetadataUpdatedEvent {
 }
 
 /**
+ * Emitted when a plan template is created (#470), including the monthly,
+ * quarterly and annual templates every new deployment starts with. Templates
+ * are immutable, so this is the only event a template ever has.
+ */
+export interface PlanTemplateCreatedEvent {
+  name: "PlanTemplateCreated";
+  data: {
+    /**
+     * Admin that created the template.
+     */
+    admin: string;
+    /**
+     * ID assigned to the template.
+     */
+    template_id: bigint;
+    /**
+     * Display name given to plans created from the template.
+     */
+    name?: string;
+    /**
+     * Short summary given to plans created from the template.
+     */
+    description?: string;
+    /**
+     * Billing period in seconds.
+     */
+    period?: bigint;
+    /**
+     * Keeper tip in basis points of the merchant share.
+     */
+    keeper_bps?: number;
+  };
+}
+
+/**
  * Emitted when a merchant allows or forbids partial charges on a plan (#429).
  */
 export interface PlanPartialChargeSetEvent {
@@ -834,6 +943,28 @@ export interface PlanPreChargeNoticeSetEvent {
 }
 
 /**
+ * Emitted when a plan is transferred as part of a catalogue ownership
+ * handover (#219).
+ */
+export interface MerchantPlanTransferredEvent {
+  name: "MerchantPlanTransferred";
+  data: {
+    /**
+     * Merchant whose plan is being transferred.
+     */
+    merchant: string;
+    /**
+     * Plan being transferred.
+     */
+    plan_id: bigint;
+    /**
+     * New owner of the plan.
+     */
+    new_owner?: string;
+  };
+}
+
+/**
  * Emitted when a merchant pauses or resumes charging for one plan (#315).
  * Every mandate against the plan is affected; the plan itself stays active and
  * keeps accepting new subscribers.
@@ -865,6 +996,25 @@ export interface PlanMinimumCommitmentSetEvent {
     merchant: string;
     plan_id: bigint;
     minimum_periods?: number;
+  };
+}
+
+/**
+ * Emitted when a merchant proposes transferring their entire catalogue to a
+ * new owner (#219). The transfer takes effect only once the new owner
+ * accepts with `accept_merchant_owner`.
+ */
+export interface MerchantOwnershipProposedEvent {
+  name: "MerchantOwnershipProposed";
+  data: {
+    /**
+     * Merchant proposing the transfer.
+     */
+    merchant: string;
+    /**
+     * Proposed new owner of all of `merchant`'s plans.
+     */
+    new_owner: string;
   };
 }
 
@@ -1045,5 +1195,5 @@ export interface ContractHealth {
    */
   version: string;
 }
-    export type ContractEvent = PlanCreatedEvent | PlanDeletedEvent | PlanExpiredEvent | PlanRenamedEvent | PlansCreatedEvent | PlanExpirySetEvent | ProfileUpdatedEvent | PlanSetupFeeSetEvent | PlanTransferredEvent | ContractUpgradedEvent | PlanSuccessorSetEvent | PlanCategoriesSetEvent | PlanStatusChangedEvent | PlanGracePeriodSetEvent | PlanTrialPeriodSetEvent | PlanMetadataUpdatedEvent | PlanPartialChargeSetEvent | PlanMaxSubscribersSetEvent | PlanOwnershipProposedEvent | PlanPreChargeNoticeSetEvent | PlanChargesPausedChangedEvent | PlanMinimumCommitmentSetEvent;
+    export type ContractEvent = PlanCreatedEvent | PlanDeletedEvent | PlanExpiredEvent | PlanRenamedEvent | PlanTagsSetEvent | PlansCreatedEvent | PlanExpirySetEvent | ProfileUpdatedEvent | PlanSetupFeeSetEvent | PlanTransferredEvent | ContractUpgradedEvent | PlanSuccessorSetEvent | PlanCategoriesSetEvent | PlanStatusChangedEvent | PlanGracePeriodSetEvent | PlanTrialPeriodSetEvent | PlanMetadataUpdatedEvent | PlanTemplateCreatedEvent | PlanPartialChargeSetEvent | PlanMaxSubscribersSetEvent | PlanOwnershipProposedEvent | PlanPreChargeNoticeSetEvent | MerchantPlanTransferredEvent | PlanChargesPausedChangedEvent | PlanMinimumCommitmentSetEvent | MerchantOwnershipProposedEvent;
     
