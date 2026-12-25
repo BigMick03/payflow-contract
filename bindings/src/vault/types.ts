@@ -256,6 +256,28 @@ export interface BalanceSnapshot {
 }
 
 /**
+ * A subscriber's split of their vault balance into committed and free parts.
+ *
+ * `committed` is the total reserved for active mandates — the sum of every
+ * per-mandate reserve for `(user, token)`. A mandate that was cancelled and
+ * had its reserve released with `set_reserve(..., 0)` contributes `0`, so it
+ * is excluded here. `free` is the part left to withdraw, computed with
+ * saturating subtraction so it can never underflow even if `committed` ever
+ * exceeds `balance` (defensive; `set_reserve` keeps `reserved_total <=
+ * balance`).
+ */
+export interface CommittedVsFreeBalance {
+  /**
+   * Balance locked for active mandates: `reserved_total(user, token)`.
+   */
+  committed: bigint;
+  /**
+   * Freely withdrawable balance: `balance.saturating_sub(committed)`.
+   */
+  free: bigint;
+}
+
+/**
  * Emitted when the subscription contract debits a subscriber to pay a merchant.
  */
 export interface DebitEvent {
