@@ -368,6 +368,21 @@ pub struct PlanMetadataUpdated {
     pub image_hash: Option<BytesN<32>>,
 }
 
+/// Emitted when a merchant changes a plan's free trial length (#217). Only
+/// mandates opened after the change get the new trial.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlanTrialPeriodSet {
+    /// Merchant that owns the plan.
+    #[topic]
+    pub merchant: Address,
+    /// Plan whose trial length changed.
+    #[topic]
+    pub plan_id: u64,
+    /// New free trial length in seconds. `0` disables the trial.
+    pub trial_period_secs: u64,
+}
+
 /// Emitted when a merchant changes a plan's one-time setup fee (#217). Only
 /// mandates opened after the change get the new fee.
 #[contractevent]
@@ -383,17 +398,18 @@ pub struct PlanSetupFeeSet {
     pub setup_fee: i128,
 }
 
-/// Emitted when a merchant changes a plan's free trial length (#217). Only
-/// mandates opened after the change get the new trial.
+/// Emitted when a merchant sets, changes or removes a plan's seat cap (#214).
+/// Only sign-ups after the change are checked against the new cap; mandates
+/// that are already open are never closed by it.
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PlanTrialPeriodSet {
+pub struct PlanMaxSubscribersSet {
     /// Merchant that owns the plan.
     #[topic]
     pub merchant: Address,
-    /// Plan whose trial length changed.
+    /// Plan whose seat cap changed.
     #[topic]
     pub plan_id: u64,
-    /// New free trial length in seconds. `0` disables the trial.
-    pub trial_period_secs: u64,
+    /// Most mandates that may be open at once. `0` means unlimited.
+    pub max_subscribers: u32,
 }

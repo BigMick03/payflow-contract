@@ -897,6 +897,8 @@ mod contract {
                 referral_bps,
                 minimum_commitment,
                 start_ledger,
+                trial_period_secs,
+                setup_fee,
             }
             .publish(&env);
 

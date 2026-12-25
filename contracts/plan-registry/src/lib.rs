@@ -21,6 +21,7 @@
 //! | `set_plan_pre_charge_notice` | 0 | 0 | 1 (Plan) | 1 (PlanPreChargeNotice) | Merchant auth (#437) |
 //! | `pre_charge_notice_ledgers` | 0 | 0 | 2 (Plan, PlanPreChargeNotice) | 0 | Refreshes TTLs on access |
 //! | `set_plan_partial_charge` | 0 | 0 | 1 (Plan) | 1 (Plan) | Merchant auth (#429) |
+//! | `set_plan_max_subscribers` | 0 | 0 | 1 (Plan) | 1 (Plan) | Merchant auth (#214); extends persistent TTL |
 //! | `delete_plan` | 1 (SubscriptionContract) | 0 | ≤4 (Plan, index slots) | ≤10 removed | Merchant auth (#428); also cancels one page of mandates in the subscription contract |
 //! | `set_plan_name` | 0 | 0 | 1 (Plan) | 1 (Plan) | Extends persistent TTL |
 //! | `set_plan_minimum_commitment` | 0 | 0 | 1 (Plan) | 1 (PlanMinimumCommitment) | Extends persistent TTL |
@@ -86,10 +87,10 @@ pub use error::Error;
 pub use events::{
     ContractUpgraded, MerchantOwnershipProposed, MerchantPlanTransferred, PlanCategoriesSet,
     PlanChargesPausedChanged, PlanCreated, PlanDeleted, PlanExpired, PlanExpirySet,
-    PlanGracePeriodSet, PlanMetadataUpdated, PlanMinimumCommitmentSet, PlanOwnershipProposed,
-    PlanPartialChargeSet, PlanPreChargeNoticeSet, PlanRenamed, PlanSetupFeeSet, PlanStatusChanged,
-    PlanSuccessorSet, PlanTagsSet, PlanTransferred, PlanTrialPeriodSet, PlansCreated,
-    ProfileUpdated,
+    PlanGracePeriodSet, PlanMaxSubscribersSet, PlanMetadataUpdated, PlanMinimumCommitmentSet,
+    PlanOwnershipProposed, PlanPartialChargeSet, PlanPreChargeNoticeSet, PlanRenamed,
+    PlanSetupFeeSet, PlanStatusChanged, PlanSuccessorSet, PlanTagsSet, PlanTransferred,
+    PlanTrialPeriodSet, PlansCreated, ProfileUpdated,
 };
 pub use interfaces::SubscriptionContractClient;
 pub use payflow_shared::ContractHealth;
@@ -161,15 +162,15 @@ mod contract {
         contract, contractimpl, Address, BytesN, ContractExecutable, ContractHealth,
         ContractUpgraded, DataKey, Env, Error, MerchantOwnershipProposed, MerchantPlanTransferred,
         Plan, PlanCategoriesSet, PlanChargeTerms, PlanChargesPausedChanged, PlanCore, PlanCreated,
-        PlanDeleted, PlanExpired, PlanExpirySet, PlanGracePeriodSet, PlanListing, PlanMeta,
-        PlanMetadata, PlanMetadataUpdated, PlanMinimumCommitmentSet, PlanOwnershipProposed,
-        PlanParams, PlanPartialChargeSet, PlanPreChargeNoticeSet, PlanRenamed, PlanSetupFeeSet,
-        PlanStatusChanged, PlanSuccessorSet, PlanTagsSet, PlanTransferred, PlanTrialPeriodSet,
-        PlansCreated, Profile, ProfileUpdated, String, SubscriptionContractClient, Symbol,
-        UpgradeRecord, Vec, INSTANCE_BUMP, INSTANCE_THRESHOLD, MAX_BATCH_PLANS, MAX_CATEGORIES,
-        MAX_CATEGORY_LEN, MAX_DESCRIPTION_LEN, MAX_KEEPER_BPS, MAX_NAME_LEN, MAX_PAGE,
-        MAX_PRE_CHARGE_NOTICE_LEDGERS, MAX_REFERRAL_BPS, MAX_TERMS_LEN, MAX_URL_LEN,
-        MIN_CHARGE_AMOUNT, MIN_PERIOD, PERSIST_BUMP, PERSIST_THRESHOLD,
+        PlanDeleted, PlanExpired, PlanExpirySet, PlanGracePeriodSet, PlanListing,
+        PlanMaxSubscribersSet, PlanMeta, PlanMetadata, PlanMetadataUpdated,
+        PlanMinimumCommitmentSet, PlanOwnershipProposed, PlanParams, PlanPartialChargeSet,
+        PlanPreChargeNoticeSet, PlanRenamed, PlanSetupFeeSet, PlanStatusChanged, PlanSuccessorSet,
+        PlanTagsSet, PlanTransferred, PlanTrialPeriodSet, PlansCreated, Profile, ProfileUpdated,
+        String, SubscriptionContractClient, Symbol, UpgradeRecord, Vec, INSTANCE_BUMP,
+        INSTANCE_THRESHOLD, MAX_BATCH_PLANS, MAX_CATEGORIES, MAX_CATEGORY_LEN, MAX_DESCRIPTION_LEN,
+        MAX_KEEPER_BPS, MAX_NAME_LEN, MAX_PAGE, MAX_PRE_CHARGE_NOTICE_LEDGERS, MAX_REFERRAL_BPS,
+        MAX_TERMS_LEN, MAX_URL_LEN, MIN_CHARGE_AMOUNT, MIN_PERIOD, PERSIST_BUMP, PERSIST_THRESHOLD,
     };
     use payflow_common::{load_instance_or_err, load_or_err};
 
@@ -634,6 +635,54 @@ mod contract {
             Ok(())
         }
 
+        /// Set, change or remove the most mandates that may be open on a plan
+        /// at once (#214). `0` removes the cap.
+        ///
+        /// The subscription contract reads the cap at every sign-up, and at
+        /// every `upgrade` onto the plan, and refuses with its `PlanFull`
+        /// error once that many mandates are open. Paused and past-due
+        /// mandates hold their seat; a cancelled, ended or completed one
+        /// frees it.
+        ///
+        /// A cap below the number of mandates already open is accepted and
+        /// closes none of them: they keep charging on their frozen terms, and
+        /// the plan takes no new subscriber until enough of them have closed.
+        ///
+        /// # Auth
+        /// Requires authorization from `merchant`.
+        ///
+        /// # Events
+        /// Emits [`PlanMaxSubscribersSet`].
+        ///
+        /// # Errors
+        /// Returns [`Error::PlanNotFound`] if the plan does not exist, or
+        /// [`Error::NotPlanOwner`] if `merchant` does not own it.
+        pub fn set_plan_max_subscribers(
+            env: Env,
+            merchant: Address,
+            plan_id: u64,
+            max_subscribers: u32,
+        ) -> Result<(), Error> {
+            payflow_common::validate_address(&env, &merchant, Error::InvalidAddress)?;
+            merchant.require_auth();
+
+            let mut plan: Plan = Self::read_plan(&env, plan_id).ok_or(Error::PlanNotFound)?;
+            if plan.merchant != merchant {
+                return Err(Error::NotPlanOwner);
+            }
+
+            plan.max_subscribers = max_subscribers;
+            Self::write_plan(&env, &plan);
+
+            PlanMaxSubscribersSet {
+                merchant,
+                plan_id,
+                max_subscribers,
+            }
+            .publish(&env);
+            Ok(())
+        }
+
         /// Set a plan's free trial length in seconds (#217). Billing starts
         /// `trial_period_secs` after the mandate's scheduled start, so `0`
         /// disables the trial. The value is copied into each new mandate at
@@ -805,6 +854,8 @@ mod contract {
             p.remove(&DataKey::PlanExpiryLedger(plan_id));
             p.remove(&DataKey::PlanExpiryNotified(plan_id));
             p.remove(&DataKey::PlanMetadata(plan_id));
+            p.remove(&DataKey::PlanTrialPeriod(plan_id));
+            p.remove(&DataKey::PlanSetupFee(plan_id));
 
             // The plan's details travel with the call: the subscription
             // contract cannot read them back, because Soroban forbids

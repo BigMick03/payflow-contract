@@ -9,6 +9,13 @@ change the contract interface.
 
 ### Added
 
+- **#214: a merchant can change a plan's subscriber cap after publishing it.**
+  `create_plan` already took `max_subscribers`, but nothing could change it
+  later. New merchant entry point `set_plan_max_subscribers` (`0` = unlimited)
+  with event `PlanMaxSubscribersSet`. The subscription contract keeps enforcing
+  the cap with `PlanFull` (334) on every sign-up route and on `upgrade`.
+  Lowering the cap below the open count closes no mandate; it only stops new
+  ones until enough have closed. `Plan` keeps its layout. Regenerate bindings.
 - **#217: per-plan trial length and setup fee.** `PlanParams` gains
   `trial_period_secs` and `setup_fee` (defaults `0`). They are stored per plan
   under `PlanTrialPeriod(id)` and `PlanSetupFee(id)` so existing `Plan`
@@ -16,7 +23,7 @@ change the contract interface.
   entry points `set_plan_trial_period`, `set_plan_setup_fee`,
   `plan_trial_period` and `plan_setup_fee`, with events `PlanTrialPeriodSet`
   and `PlanSetupFeeSet`; `PlanCreated` now carries both fields. A negative or
-  overflow-inducing setup fee returns `InvalidSetupFee` (134). The
+  overflow-inducing setup fee returns `InvalidSetupFee` (135). The
   subscription contract freezes both into each mandate at sign-up: the trial
   delays the first charge, and the setup fee is added to that first charge
   once. `Subscribed` carries both fields, and `mandate_trial_period` /
