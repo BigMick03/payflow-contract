@@ -7015,6 +7015,9 @@ const VAULT_PERMISSIONLESS: &[&str] = &[
     "trusted_vault",
     "low_balance_threshold",
     "paused",
+    "complete_recovery",
+    "recovery_config",
+    "pending_recovery",
 ];
 
 /// Every `pub fn` inside the contract's `#[contractimpl]` block, minus the
@@ -7234,6 +7237,23 @@ fn every_mutating_entry_point_rejects_an_unauthenticated_call() {
     );
     rejected!("pause", h.vault.try_pause(&other));
     rejected!("unpause", h.vault.try_unpause(&other));
+
+    // Social recovery (#506). `complete_recovery` is in the allowlist above,
+    // not here: once the delay has elapsed anyone may trigger it, because the
+    // M-of-N signatures were already checked when the recovery started.
+    // `initiate_recovery` checks that recovery is configured at all before it
+    // reaches `require_auth`, and this harness deploys recovery disabled, so
+    // it would answer RecoveryNotConfigured without ever testing the
+    // signature. Point that one case at a vault that has guardians.
+    let (rh, guardian, _, _) = setup_with_three_guardians(1, RECOVERY_DELAY_SECS);
+    rh.env.set_auths(&[]);
+    let recovered_owner = Address::generate(&rh.env);
+    rejected!(
+        "initiate_recovery",
+        rh.vault
+            .try_initiate_recovery(&soroban_sdk::vec![&rh.env, guardian], &recovered_owner)
+    );
+    rejected!("cancel_recovery", h.vault.try_cancel_recovery());
 
     assert_sweep_matches_source(
         "vault",
