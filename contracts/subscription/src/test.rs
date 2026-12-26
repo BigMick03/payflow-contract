@@ -15311,3 +15311,384 @@ fn a_default_charge_batch_still_fits_when_every_charge_also_alerts() {
     let results = w.sub.charge_batch(&operator, &ids);
     assert!(results.iter().all(|r| r.charged));
 }
+
+// ---------------------------------------------------------------------------
+// Paused mandates are not chargeable (#447)
+// ---------------------------------------------------------------------------
+
+/// Regression guard: the keeper cannot charge a mandate the subscriber paused,
+/// however overdue it is.
+///
+/// The contract reports this as `MandateNotActive` — there is no separate
+/// `MandatePaused` variant, and `Paused` is one of the statuses
+/// `lifecycle::active_at` rejects.
+#[test]
+fn a_paused_mandate_cannot_be_charged() {
+    let w = world();
+    let plan_id = w.plan();
+    let user = w.subscriber(PRICE * 4);
+    let id = w
+        .sub
+        .subscribe(&user, &plan_id, &w.token, &0, &0, &None::<Address>);
+
+    w.sub.set_paused(&user, &id, &true);
+    assert_eq!(w.sub.get_mandate(&id).status, MandateStatus::Paused);
+
+    let funded = w.vault.balance(&user, &w.token);
+    let merchant_before = w.token_client.balance(&w.merchant);
+
+    // Well past the due date, so the pause is the only thing in the way.
+    w.advance(MONTH + 1);
+    assert!(!w.sub.is_due(&id), "a paused mandate is never due");
+
+    assert_eq!(
+        w.sub.try_charge(&w.keeper, &id),
+        Err(Ok(Error::MandateNotActive))
+    );
+
+    // Nothing was billed and nothing moved.
+    assert_eq!(w.sub.get_mandate(&id).charges_made, 0);
+    assert_eq!(w.sub.get_mandate(&id).total_spent, 0);
+    assert_eq!(w.vault.balance(&user, &w.token), funded);
+    assert_eq!(w.token_client.balance(&w.merchant), merchant_before);
+
+    // Resuming makes the same call settle, so the pause was the only barrier.
+    w.sub.set_paused(&user, &id, &false);
+    w.sub.charge(&w.keeper, &id);
+    assert_eq!(w.sub.get_mandate(&id).charges_made, 1);
+}
+
+/// A scheduled pause blocks charges while it runs and lets them through once
+/// it lifts, with no transaction from the subscriber in between (#447).
+#[test]
+fn a_scheduled_pause_blocks_charges_until_it_lifts() {
+    let w = world();
+    let plan_id = w.plan();
+    let user = w.subscriber(PRICE * 4);
+    let id = w
+        .sub
+        .subscribe(&user, &plan_id, &w.token, &0, &0, &None::<Address>);
+
+    let until = w.env.ledger().timestamp() + 2 * MONTH;
+    w.sub.pause_until(&user, &id, &until);
+
+    // Inside the window, even once the original due date has passed.
+    w.advance(MONTH + 1);
+    assert_eq!(
+        w.sub.try_charge(&w.keeper, &id),
+        Err(Ok(Error::MandateNotActive))
+    );
+    assert_eq!(w.sub.get_mandate(&id).charges_made, 0);
+
+    // Past `until` the mandate settles on its own and comes back Active.
+    w.env.ledger().set_timestamp(until + 1);
+    w.sub.charge(&w.keeper, &id);
+    let mandate = w.sub.get_mandate(&id);
+    assert_eq!(mandate.charges_made, 1);
+    assert_eq!(mandate.status, MandateStatus::Active);
+    assert_eq!(mandate.paused_until, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Unauthenticated-call sweep (#449)
+// ---------------------------------------------------------------------------
+
+/// Entry points that need no signature at all: the reads, and the
+/// deliberately permissionless mutators that move no money and prove
+/// something already true on chain.
+///
+/// `charge` and `charge_many` are *not* here. They are permissionless in the
+/// sense that anybody may call them (ADR 0005), but the keeper still signs,
+/// so the sweep covers them.
+const SUBSCRIPTION_PERMISSIONLESS: &[&str] = &[
+    "__constructor",
+    "admin",
+    "can_notify_upcoming_charge",
+    // Finishes a deletion the merchant already authorized (#428).
+    "cancel_deleted_plan_page",
+    "committed_per_period",
+    "due_mandates",
+    "estimated_end",
+    "estimated_end_detail",
+    // Lifecycle cranks: they only apply a deadline the ledger has passed.
+    "expire_past_due",
+    "extend_merchant_mandates_ttl",
+    "fee_bps",
+    "first_failed_charge",
+    "flag_failed_charge",
+    "get_mandate",
+    "health",
+    "is_due",
+    "is_in_grace_period",
+    "is_mandate_tombstoned",
+    "mandate_grace_period",
+    "mandate_minimum_commitment",
+    "mandate_terms",
+    "mark_past_due",
+    "merchant_mandate_count",
+    "merchant_mandates",
+    "next_mandate_id",
+    "notify_upcoming_charge",
+    "pending_usage",
+    "plan_committed_per_period",
+    "plan_committed_revenue",
+    "plan_mandate_count",
+    "plan_mandates",
+    "plan_registry",
+    "plan_subscriber_count",
+    "protocol_paused",
+    "quote_charge",
+    "quote_upgrade",
+    "simulate_charge",
+    "subscriber_mandate_count",
+    "subscriber_mandate_summaries",
+    "subscriber_mandates",
+    "upgrade_history",
+    "vault",
+    "version",
+    "mandate_trial_period",
+    "mandate_setup_fee",
+    "pending_fee",
+    "min_fee_delay",
+    "operator",
+    "charge_batch_limit",
+    "mandate_creation_paused",
+    "calculate_proration",
+    "activate_fee",
+];
+
+/// Every `pub fn` inside the `#[contractimpl]` block, minus the
+/// permissionless ones. Parsed from the contract's own source so an entry
+/// point added to `lib.rs` is picked up with no test change (#449).
+fn mutating_entry_points(
+    source: &str,
+    permissionless: &[&str],
+) -> std::vec::Vec<std::string::String> {
+    let mut names = std::vec::Vec::new();
+    let mut in_impl = false;
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed == "#[contractimpl]" {
+            in_impl = true;
+            continue;
+        }
+        if !in_impl {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("pub fn ") {
+            if let Some(name) = rest.split('(').next() {
+                let name = name.trim();
+                if !name.is_empty()
+                    && !permissionless.contains(&name)
+                    && !names.iter().any(|seen: &std::string::String| seen == name)
+                {
+                    names.push(std::string::String::from(name));
+                }
+            }
+        }
+    }
+    names
+}
+
+/// Assert the sweep's case list matches the contract source exactly.
+fn assert_sweep_matches_source(
+    contract: &str,
+    source: &str,
+    permissionless: &[&str],
+    covered: &[&str],
+) {
+    for name in mutating_entry_points(source, permissionless) {
+        assert!(
+            covered.contains(&name.as_str()),
+            "{contract}: `{name}` is a mutating entry point with no unauthenticated-call case. \
+             Add it to the sweep, or to the permissionless allowlist if it needs no auth."
+        );
+    }
+    for name in covered {
+        assert!(
+            source.contains(&std::format!("pub fn {name}(")),
+            "{contract}: the sweep covers `{name}`, which no longer exists in lib.rs"
+        );
+    }
+}
+
+/// Every entry point that takes a signature must be rejected by the *host*
+/// when none is supplied, rather than evaluated and turned down by contract
+/// logic (#449).
+///
+/// `Err(Err(_))` is a host error (the failed `require_auth`); `Err(Ok(_))` is a
+/// `contracterror` the contract chose to return, which would mean the call ran
+/// before the signature was checked.
+#[test]
+fn every_mutating_entry_point_rejects_an_unauthenticated_call() {
+    let w = world();
+    let plan_id = w.plan();
+    let other_plan = w.plan();
+    let user = w.subscriber(PRICE * 10);
+    let id = w
+        .sub
+        .subscribe(&user, &plan_id, &w.token, &0, &0, &None::<Address>);
+    let stranger = Address::generate(&w.env);
+    let wasm_hash = soroban_sdk::BytesN::from_array(&w.env, &[0u8; 32]);
+    let no_tokens = soroban_sdk::vec![&w.env, w.token.clone()];
+    let unused_id = w.sub.next_mandate_id();
+
+    let mut covered: std::vec::Vec<&'static str> = std::vec::Vec::new();
+    macro_rules! rejected {
+        ($name:literal, $call:expr) => {{
+            assert!(
+                matches!($call, Err(Err(_))),
+                concat!(
+                    $name,
+                    ": an unauthenticated call was not rejected by the host"
+                )
+            );
+            covered.push($name);
+        }};
+    }
+
+    w.env.mock_auths(&[]);
+
+    rejected!(
+        "subscribe",
+        w.sub
+            .try_subscribe(&user, &plan_id, &w.token, &0, &0, &None::<Address>)
+    );
+    rejected!(
+        "subscribe_at",
+        w.sub.try_subscribe_at(
+            &user,
+            &plan_id,
+            &w.token,
+            &0,
+            &0,
+            &(w.env.ledger().timestamp() + WEEK),
+            &None::<u32>,
+            &None::<Address>
+        )
+    );
+    rejected!(
+        "subscribe_with_deposit",
+        w.sub.try_subscribe_with_deposit(
+            &user,
+            &plan_id,
+            &w.token,
+            &0,
+            &0,
+            &PRICE,
+            &None::<Address>
+        )
+    );
+    rejected!(
+        "subscribe_with_id",
+        w.sub.try_subscribe_with_id(
+            &user,
+            &plan_id,
+            &w.token,
+            &unused_id,
+            &0,
+            &0,
+            &None::<Address>
+        )
+    );
+    rejected!("charge", w.sub.try_charge(&w.keeper, &id));
+    rejected!(
+        "charge_batch",
+        w.sub
+            .try_charge_batch(&w.keeper, &soroban_sdk::vec![&w.env, id])
+    );
+    rejected!(
+        "charge_extra",
+        w.sub.try_charge_extra(&w.keeper, &id, &PRICE)
+    );
+    rejected!(
+        "set_extra_charge_cap",
+        w.sub.try_set_extra_charge_cap(&user, &id, &PRICE)
+    );
+    rejected!("cancel", w.sub.try_cancel(&user, &id));
+    rejected!(
+        "cancel_with_reason",
+        w.sub
+            .try_cancel_with_reason(&user, &id, &CANCEL_REASON_OTHER)
+    );
+    rejected!("cancel_page", w.sub.try_cancel_page(&user, &0, &MAX_PAGE));
+    rejected!(
+        "cancel_plan_mandates",
+        w.sub
+            .try_cancel_plan_mandates(&plan_id, &w.merchant, &no_tokens, &MONTH)
+    );
+    rejected!("delete_mandate", w.sub.try_delete_mandate(&user, &id));
+    rejected!("end_mandate", w.sub.try_end_mandate(&w.merchant, &id));
+    rejected!("set_paused", w.sub.try_set_paused(&user, &id, &true));
+    rejected!(
+        "pause_until",
+        w.sub
+            .try_pause_until(&user, &id, &(w.env.ledger().timestamp() + MONTH))
+    );
+    rejected!("set_seats", w.sub.try_set_seats(&user, &id, &2));
+    rejected!("set_max_charges", w.sub.try_set_max_charges(&user, &id, &5));
+    rejected!("upgrade", w.sub.try_upgrade(&user, &id, &other_plan));
+    rejected!("refund", w.sub.try_refund(&w.merchant, &id, &1));
+    rejected!("report_usage", w.sub.try_report_usage(&w.merchant, &id, &1));
+    rejected!(
+        "attach_discount",
+        w.sub.try_attach_discount(&w.merchant, &id, &100, &1)
+    );
+    rejected!(
+        "propose_mandate_owner",
+        w.sub.try_propose_mandate_owner(&user, &id, &stranger, &0)
+    );
+    rejected!(
+        "accept_mandate_owner",
+        w.sub.try_accept_mandate_owner(&stranger, &id)
+    );
+    rejected!("set_fee_bps", w.sub.try_set_fee_bps(&stranger, &0, &0));
+    rejected!("set_protocol_paused", w.sub.try_set_protocol_paused(&true));
+    rejected!("propose_admin", w.sub.try_propose_admin(&stranger));
+    rejected!("accept_admin", w.sub.try_accept_admin(&stranger));
+    rejected!("upgrade_wasm", w.sub.try_upgrade_wasm(&wasm_hash));
+
+    // Entry points main added after this sweep was written: #473 batch
+    // subscribe, #211 upgrades, #445 transfers, #424 operator role, #426
+    // protocol pause. `activate_fee` is in the allowlist above, not here:
+    // it writes, but anyone may activate a fee whose timelock has elapsed.
+    rejected!(
+        "subscribe_batch",
+        w.sub.try_subscribe_batch(
+            &soroban_sdk::vec![&w.env, user.clone()],
+            &plan_id,
+            &w.token,
+            &0,
+            &0,
+            &None::<Address>
+        )
+    );
+    rejected!(
+        "upgrade_mandate",
+        w.sub.try_upgrade_mandate(&user, &id, &other_plan)
+    );
+    rejected!(
+        "transfer_mandate",
+        w.sub.try_transfer_mandate(&user, &stranger, &id, &0)
+    );
+    rejected!("set_operator", w.sub.try_set_operator(&stranger, &stranger));
+    rejected!("remove_operator", w.sub.try_remove_operator(&stranger));
+    rejected!(
+        "set_charge_batch_limit",
+        w.sub.try_set_charge_batch_limit(&stranger, &2)
+    );
+    rejected!("pause_protocol", w.sub.try_pause_protocol(&stranger));
+    rejected!("unpause_protocol", w.sub.try_unpause_protocol(&stranger));
+
+    assert_sweep_matches_source(
+        "subscription",
+        include_str!("lib.rs"),
+        SUBSCRIPTION_PERMISSIONLESS,
+        &covered,
+    );
+
+    // Sanity: the sweep really did change nothing.
+    w.env.mock_all_auths();
+    assert_eq!(w.sub.get_mandate(&id).charges_made, 0);
+    assert_eq!(w.sub.get_mandate(&id).status, MandateStatus::Active);
+}
