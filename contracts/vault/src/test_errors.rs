@@ -37,13 +37,16 @@ fn every_error_code_is_in_the_vault_range() {
         (Error::NotAdmin, 29),
         (Error::CosignerNotSet, 30),
         (Error::InvalidCooldown, 31),
-        (Error::InvalidRecoveryConfig, 32),
-        (Error::RecoveryNotConfigured, 33),
-        (Error::NotRecoveryAddress, 34),
-        (Error::InsufficientRecoverySignatures, 35),
-        (Error::DuplicateRecoverySigner, 36),
-        (Error::NoPendingRecovery, 37),
-        (Error::RecoveryDelayNotElapsed, 38),
+        (Error::VaultOwnerMismatch, 32),
+        (Error::VaultNotTrusted, 33),
+        (Error::InvalidSnapshotInterval, 34),
+        (Error::InvalidRecoveryConfig, 38),
+        (Error::RecoveryNotConfigured, 39),
+        (Error::NotRecoveryAddress, 40),
+        (Error::InsufficientRecoverySignatures, 41),
+        (Error::DuplicateRecoverySigner, 42),
+        (Error::NoPendingRecovery, 43),
+        (Error::RecoveryDelayNotElapsed, 44),
     ];
 
     let mut seen = std::vec::Vec::new();
